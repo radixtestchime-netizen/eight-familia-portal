@@ -25,3 +25,13 @@ database_id = "0b74a817-e0be-4fd0-85ce-35568e68f46d"
 [[r2_buckets]]
 binding = "MYOSOKU_BUCKET"
 bucket_name = "eight-familia-myosoku"
+
+# ログイン試行回数の制限（コードレビュー指摘8）。同一IPから60秒間に10回まで。
+# namespace_idはCloudflareアカウント内で一意であればよい値（実データの保存先ではない）。
+[[ratelimits]]
+name = "LOGIN_RATE_LIMITER"
+namespace_id = "1001"
+
+  [ratelimits.simple]
+  limit = 10
+  period = 60

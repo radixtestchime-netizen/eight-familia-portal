@@ -237,11 +237,18 @@ async function hmacSign(value, secret) {
 }
 
 /* セッションCookieは「どのユーザーとしてログインしているか」を保持する
- * （userId + 有効期限をHMAC署名）。以前の「サイト共通パスワード」方式から、
- * ユーザーごとの本人認証（初回ログイン時にパスワードを設定）へ切り替えた。 */
+ * （userId + 有効期限 + セッション版番号をHMAC署名）。以前の「サイト共通パスワード」
+ * 方式から、ユーザーごとの本人認証（初回ログイン時にパスワードを設定）へ切り替えた。
+ *
+ * セッション版番号（sessionVersion）は、パスワードがリセットされるたびに
+ * ＋1される（handleSetPassword・管理者による設定リンク発行）。isAuthed側で
+ * 都度この番号をDBの現在値と突き合わせることで、パスワードリセット後は
+ * それ以前に発行された古いCookieをすぐに無効化できる（コードレビュー指摘7）。 */
 async function makeSessionCookie(env, userId) {
+  var verRow = await env.DB.prepare('SELECT sessionVersion FROM users WHERE id = ?').bind(userId).first();
+  var ver = (verRow && typeof verRow.sessionVersion === 'number') ? verRow.sessionVersion : 0;
   var exp = Date.now() + SESSION_MAX_AGE_SECONDS * 1000;
-  var payload = userId + '|' + String(exp);
+  var payload = userId + '|' + String(exp) + '|' + String(ver);
   var sig = await hmacSign(payload, env.SESSION_SECRET);
   var token = payload + '.' + sig;
   return 'session=' + encodeURIComponent(token) +
@@ -252,7 +259,15 @@ function clearSessionCookie() {
   return 'session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0';
 }
 
-/* Cookieが有効なら、ログイン中のユーザーIDを返す（無効・期限切れなら false）。 */
+/* Cookieが有効なら、ログイン中のユーザーIDを返す（無効・期限切れなら false）。
+ * 以前は署名の一致確認が `!==` の通常比較だったため、理論上はタイミング差を
+ * 使った推測の余地があった（コードレビュー指摘7）。timingSafeEqualHexによる
+ * 一定時間比較に変更。また、社員が存在するか（削除されていないか）と、
+ * セッション版番号がDBの現在値と一致するか（パスワードリセット等で失効させられて
+ * いないか）も、認証のたびに確かめるようにした（同指摘）。
+ * payloadは `userId|exp|ver` の3要素だが、この変更前に発行済みの古いCookie
+ * （`userId|exp` の2要素）にも対応し、その場合は版番号0として扱う
+ * （デプロイ直後に全社員が強制ログアウトになるのを避けるため）。 */
 async function isAuthed(request, env) {
   var cookieHeader = request.headers.get('Cookie') || '';
   var match = cookieHeader.match(/(?:^|;\s*)session=([^;]+)/);
@@ -262,12 +277,17 @@ async function isAuthed(request, env) {
   if (parts.length !== 2) return false;
   var payload = parts[0], sig = parts[1];
   var expected = await hmacSign(payload, env.SESSION_SECRET);
-  if (expected !== sig) return false;
-  var sep = payload.lastIndexOf('|');
-  if (sep === -1) return false;
-  var userId = payload.slice(0, sep);
-  var exp = Number(payload.slice(sep + 1));
+  if (!timingSafeEqualHex(expected, sig)) return false;
+  var segs = payload.split('|');
+  if (segs.length !== 2 && segs.length !== 3) return false;
+  var userId = segs[0];
+  var exp = Number(segs[1]);
+  var tokenVer = segs.length === 3 ? Number(segs[2]) : 0;
   if (!userId || isNaN(exp) || exp < Date.now()) return false;
+  var userRow = await env.DB.prepare('SELECT sessionVersion FROM users WHERE id = ?').bind(userId).first();
+  if (!userRow) return false; // 削除済みの社員
+  var currentVer = (typeof userRow.sessionVersion === 'number') ? userRow.sessionVersion : 0;
+  if (tokenVer !== currentVer) return false; // パスワードリセット等でこのCookieは失効済み
   return userId;
 }
 
@@ -355,7 +375,8 @@ async function handleSetPassword(request, env) {
   if (!body || typeof body.userId !== 'string' || typeof body.password !== 'string' || typeof body.token !== 'string' || !body.token) {
     return json({ error: 'invalid_request' }, 400);
   }
-  if (body.password.length < 4) return json({ error: 'password_too_short' }, 400);
+  /* コードレビュー指摘8：最短4文字では短すぎるため8文字以上に引き上げ。 */
+  if (body.password.length < 8) return json({ error: 'password_too_short' }, 400);
   var user = await env.DB.prepare('SELECT id, passwordHash, passwordSetupTokenHash, passwordSetupTokenExpiresAt FROM users WHERE id = ?').bind(body.userId).first();
   if (!user) return json({ error: 'user_not_found' }, 404);
   if (user.passwordHash) return json({ error: 'already_set' }, 409);
@@ -365,7 +386,7 @@ async function handleSetPassword(request, env) {
   if (!timingSafeEqualHex(providedHash, user.passwordSetupTokenHash)) return json({ error: 'invalid_or_expired_token' }, 403);
   var salt = randomSaltHex();
   var hash = await hashPassword(body.password, salt);
-  await env.DB.prepare('UPDATE users SET passwordHash = ?, passwordSalt = ?, passwordSetupTokenHash = NULL, passwordSetupTokenExpiresAt = NULL WHERE id = ?')
+  await env.DB.prepare('UPDATE users SET passwordHash = ?, passwordSalt = ?, passwordSetupTokenHash = NULL, passwordSetupTokenExpiresAt = NULL, sessionVersion = sessionVersion + 1 WHERE id = ?')
     .bind(hash, salt, user.id).run();
   var cookie = await makeSessionCookie(env, user.id);
   return new Response(JSON.stringify({ ok: true }), {
@@ -375,16 +396,32 @@ async function handleSetPassword(request, env) {
 }
 
 async function handleLogin(request, env) {
+  /* ログイン試行の回数制限（コードレビュー指摘8）。接続元IPごとに60秒間で
+   * 10回まで。LOGIN_RATE_LIMITERはwrangler.tomlで宣言したレート制限バインディング
+   * （ローカル開発環境など、バインディングが存在しない場合はスキップする）。 */
+  if (env.LOGIN_RATE_LIMITER) {
+    var loginIp = request.headers.get('CF-Connecting-IP') || 'unknown';
+    try {
+      var rl = await env.LOGIN_RATE_LIMITER.limit({ key: loginIp });
+      if (!rl.success) return json({ error: 'rate_limited' }, 429);
+    } catch (e) { /* レート制限機構自体の失敗でログインを止めない */ }
+  }
   var body;
   try { body = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
   if (!body || typeof body.userId !== 'string' || typeof body.password !== 'string') {
     return json({ error: 'invalid_request' }, 400);
   }
+  /* 「ユーザーが存在しない」と「パスワードが違う」を区別して返すと、ログイン画面
+   * だけで社員IDの存在を総当たりで調べられてしまう（コードレビュー指摘8）。
+   * この2つは同じエラー・同じステータスコードに統一する。
+   * （「まだパスワードが未設定」はこれとは別に区別して返す：初めてログインしようと
+   * した新入社員への正しい案内のために必要な情報であり、分けて返しても
+   * 実害がない＝管理者発行のトークンが無ければどのみちログインできないため。） */
   var user = await env.DB.prepare('SELECT id, passwordHash, passwordSalt FROM users WHERE id = ?').bind(body.userId).first();
-  if (!user) return json({ error: 'user_not_found' }, 404);
-  if (!user.passwordHash) return json({ error: 'no_password_set' }, 400);
+  if (user && !user.passwordHash) return json({ error: 'no_password_set' }, 400);
+  if (!user) return json({ error: 'invalid_credentials' }, 401);
   var ok = await verifyPassword(body.password, user.passwordSalt, user.passwordHash);
-  if (!ok) return json({ error: 'wrong_password' }, 401);
+  if (!ok) return json({ error: 'invalid_credentials' }, 401);
   var cookie = await makeSessionCookie(env, user.id);
   return new Response(JSON.stringify({ ok: true }), {
     status: 200,
@@ -530,9 +567,13 @@ async function getValidGoogleAccessToken(env, user) {
     return user.googleAccessToken;
   }
   if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) return null;
-  var res;
+  /* res.json()の解析自体もtryの中に含める（コードレビュー「エラー処理」指摘：
+   * 以前はfetch呼び出しだけがtryで囲われており、Googleから想定外の本文
+   * （JSONでないエラーページ等）が返るとres.json()が外側で例外を投げ、
+   * ここを呼び出した側に無防備に伝播していた）。 */
+  var data;
   try {
-    res = await fetch(GOOGLE_TOKEN_ENDPOINT, {
+    var res = await fetch(GOOGLE_TOKEN_ENDPOINT, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
@@ -542,9 +583,9 @@ async function getValidGoogleAccessToken(env, user) {
         grant_type: 'refresh_token'
       }).toString()
     });
+    if (!res.ok) return null;
+    data = await res.json();
   } catch (e) { return null; }
-  if (!res.ok) return null;
-  var data = await res.json();
   if (!data.access_token) return null;
   var expiry = Date.now() + (Number(data.expires_in || 3600) * 1000);
   await env.DB.prepare('UPDATE users SET googleAccessToken = ?, googleTokenExpiry = ? WHERE id = ?')
@@ -1814,8 +1855,11 @@ async function handleApi(pathname, request, env, authedUserId) {
         var setupToken = randomUrlSafeToken();
         var setupTokenHash = await sha256Hex(setupToken);
         var setupExpiresAt = new Date(Date.now() + PASSWORD_SETUP_TOKEN_TTL_MS).toISOString();
+        /* sessionVersionも同時に進めることで、この社員が既にログイン済みで
+         * 持っている古いセッションCookieを、新しい設定リンクの発行と同時に
+         * 即座に失効させる（コードレビュー指摘7）。 */
         await env.DB.prepare(
-          'UPDATE users SET passwordHash = NULL, passwordSalt = NULL, passwordSetupTokenHash = ?, passwordSetupTokenExpiresAt = ? WHERE id = ?'
+          'UPDATE users SET passwordHash = NULL, passwordSalt = NULL, passwordSetupTokenHash = ?, passwordSetupTokenExpiresAt = ?, sessionVersion = sessionVersion + 1 WHERE id = ?'
         ).bind(setupTokenHash, setupExpiresAt, id).run();
         var setupUrl = new URL(request.url).origin + '/login.html?setup=' + encodeURIComponent(id) + '&token=' + encodeURIComponent(setupToken);
         if (resetTargetRow.notifyEmail) {
@@ -1866,7 +1910,21 @@ async function handleApi(pathname, request, env, authedUserId) {
   if (resource === 'workflow-requests') {
     if (request.method === 'GET' && !id) {
       var wfListResult = await env.DB.prepare('SELECT * FROM workflow_requests ORDER BY requestNo DESC').all();
-      return json((wfListResult.results || []).map(parseWorkflowRequestRow));
+      var wfParsedRows = (wfListResult.results || []).map(parseWorkflowRequestRow);
+      /* 関係者（申請者・承認者1・承認者2・最終承認者・確認者）以外には見せない
+       * （コードレビュー指摘5：一覧が関係者で絞られず全件返っていた問題への対応）。
+       * 管理者はすべて閲覧できる。フロントエンドはこの一覧を「自分の申請」
+       * 「承認待ち」「受信一覧」に分けて表示するだけなので、関係者分だけ返せば
+       * 従来の画面表示は変わらない。 */
+      if (!(await isAdminUser(env, authedUserId))) {
+        wfParsedRows = wfParsedRows.filter(function (r) {
+          if (r.applicantId === authedUserId || r.approver1Id === authedUserId || r.finalApproverId === authedUserId) return true;
+          if ((r.approver2 || []).some(function (a) { return a && a.id === authedUserId; })) return true;
+          if ((r.confirmers || []).some(function (a) { return a && a.id === authedUserId; })) return true;
+          return false;
+        });
+      }
+      return json(wfParsedRows);
     }
     if (request.method === 'POST' && !id) {
       var wfCreateData;
@@ -2006,7 +2064,7 @@ async function handleApi(pathname, request, env, authedUserId) {
     var wfFileContentType = wfFile.type || 'application/octet-stream';
     await env.MYOSOKU_BUCKET.put('wfreq/' + wfFileId, wfFile.stream(), {
       httpMetadata: { contentType: wfFileContentType },
-      customMetadata: { fileName: wfFile.name || 'ファイル' }
+      customMetadata: { fileName: wfFile.name || 'ファイル', uploadedBy: authedUserId }
     });
     return json({ id: wfFileId, name: wfFile.name || 'ファイル', size: wfFile.size || 0, contentType: wfFileContentType });
   }
@@ -2025,7 +2083,7 @@ async function handleApi(pathname, request, env, authedUserId) {
     var taskFileContentType = taskFile.type || 'application/octet-stream';
     await env.MYOSOKU_BUCKET.put('taskfile/' + taskFileId, taskFile.stream(), {
       httpMetadata: { contentType: taskFileContentType },
-      customMetadata: { fileName: taskFile.name || 'ファイル' }
+      customMetadata: { fileName: taskFile.name || 'ファイル', uploadedBy: authedUserId }
     });
     return json({ id: taskFileId, name: taskFile.name || 'ファイル', size: taskFile.size || 0, contentType: taskFileContentType });
   }
@@ -2093,6 +2151,23 @@ async function handleApi(pathname, request, env, authedUserId) {
     if (request.method === 'GET' && !id) {
       var tasksResult = await env.DB.prepare('SELECT * FROM tasks ORDER BY createdAt DESC').all();
       return json((tasksResult.results || []).map(parseTaskRow));
+    }
+    /* タスクの編集・ステータス変更・削除は、依頼者・担当者・管理者のみ行える
+     * ようにする（コードレビュー指摘5：関係のない社員が変更・削除できてしまう
+     * 問題への対応）。閲覧・作成・一覧取得は従来どおり全社員可能。 */
+    if ((request.method === 'PUT' || request.method === 'DELETE') && id) {
+      var taskPermRow = await env.DB.prepare('SELECT requesterId, assigneeJson FROM tasks WHERE id = ?').bind(id).first();
+      if (!taskPermRow) return json({ error: 'not_found' }, 404);
+      var taskIsParty = taskPermRow.requesterId === authedUserId;
+      if (!taskIsParty) {
+        try {
+          var taskAssigneeList = JSON.parse(taskPermRow.assigneeJson || '[]');
+          taskIsParty = Array.isArray(taskAssigneeList) && taskAssigneeList.some(function (a) { return a && a.id === authedUserId; });
+        } catch (e) { /* 不正なJSONは「関係者でない」扱い */ }
+      }
+      if (!taskIsParty && !(await isAdminUser(env, authedUserId))) {
+        return json({ error: 'forbidden' }, 403);
+      }
     }
     if (request.method === 'POST' && !id) {
       var taskData;
@@ -2379,6 +2454,10 @@ async function handleApi(pathname, request, env, authedUserId) {
       }));
     }
     if (request.method === 'PUT' && id) {
+      /* 設定は「管理者メニューから」行う想定（上のコメント参照）だが、これまでは
+       * 実際には管理者でなくても誰でも変更できてしまっていた（コードレビュー
+       * 指摘5）。管理者のみに制限する。 */
+      if (!(await isAdminUser(env, authedUserId))) return json({ error: 'forbidden' }, 403);
       var wrdData;
       try { wrdData = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
       if (!wrdData) return json({ error: 'invalid_request' }, 400);
@@ -2393,6 +2472,7 @@ async function handleApi(pathname, request, env, authedUserId) {
       return json({ ok: true });
     }
     if (request.method === 'DELETE' && id) {
+      if (!(await isAdminUser(env, authedUserId))) return json({ error: 'forbidden' }, 403);
       await env.DB.prepare('DELETE FROM workflow_route_defaults WHERE key = ?').bind(id).run();
       return json({ ok: true });
     }
@@ -2686,26 +2766,28 @@ async function handleApi(pathname, request, env, authedUserId) {
           var otherCalendars = (calListData.items || [])
             .filter(function (c) { return !c.primary && c.id && c.selected !== false; })
             .slice(0, 10);
-          for (var ci = 0; ci < otherCalendars.length; ci++) {
-            try {
-              var otherCalId = otherCalendars[ci].id;
-              var otherEvRes = await fetch(
-                'https://www.googleapis.com/calendar/v3/calendars/' + encodeURIComponent(otherCalId) + '/events?' + calParams.toString(),
-                { headers: { Authorization: 'Bearer ' + calAccessToken } }
-              );
-              if (!otherEvRes.ok) continue;
-              var otherEvData = await otherEvRes.json();
-              (otherEvData.items || []).forEach(function (ev) {
-                events.push({
-                  id: ev.id,
-                  title: ev.summary || '（無題の予定）',
-                  start: (ev.start && (ev.start.dateTime || ev.start.date)) || null,
-                  end: (ev.end && (ev.end.dateTime || ev.end.date)) || null,
-                  allDay: !!(ev.start && ev.start.date && !ev.start.dateTime)
-                });
+          /* 以前は1件ずつ順番にawaitしており、カレンダーが多いと表示が遅かった
+           * （コードレビュー「速さ」指摘：最大13回のGoogle API呼び出しが順番）。
+           * 各カレンダーの取得は互いに独立しているためPromise.allで並列化する
+           * （1件の失敗は他に影響させず、そのカレンダー分だけ空扱いにする）。 */
+          var otherCalResults = await Promise.all(otherCalendars.map(function (oc) {
+            return fetch(
+              'https://www.googleapis.com/calendar/v3/calendars/' + encodeURIComponent(oc.id) + '/events?' + calParams.toString(),
+              { headers: { Authorization: 'Bearer ' + calAccessToken } }
+            ).then(function (res) { return res.ok ? res.json() : null; }).catch(function () { return null; });
+          }));
+          otherCalResults.forEach(function (otherEvData) {
+            if (!otherEvData) return;
+            (otherEvData.items || []).forEach(function (ev) {
+              events.push({
+                id: ev.id,
+                title: ev.summary || '（無題の予定）',
+                start: (ev.start && (ev.start.dateTime || ev.start.date)) || null,
+                end: (ev.end && (ev.end.dateTime || ev.end.date)) || null,
+                allDay: !!(ev.start && ev.start.date && !ev.start.dateTime)
               });
-            } catch (e) { /* 1カレンダー分の失敗は無視して他を続行 */ }
-          }
+            });
+          });
         }
       } catch (e) { /* カレンダー一覧の取得に失敗してもprimary分の表示は継続する */ }
       /* Googleカレンダー側で直接削除・変更された予定を検知し、ポータル側にも
@@ -2742,12 +2824,16 @@ async function handleApi(pathname, request, env, authedUserId) {
           'SELECT id, title, eventDate, startTime, endTime, allDay, location, memo, googleEventId FROM portal_events WHERE creatorId = ? AND googleEventId IS NOT NULL AND eventDate >= ? AND eventDate < ?'
         ).bind(viewUserId, reconcileFrom, reconcileTo).all();
         var syncedRows = (syncedRowsResult && syncedRowsResult.results) || [];
+        /* 以前は1行ごとにUPDATE/DELETEをawaitしており、同期対象が多いと遅かった
+         * （コードレビュー「速さ」指摘）。まとめてenv.DB.batch()で1回のリクエストに
+         * する（D1のbatchはトランザクションとして実行される）。 */
+        var reconcileStmts = [];
         for (var reconcileI = 0; reconcileI < syncedRows.length; reconcileI++) {
           var reconcileRow = syncedRows[reconcileI];
           var gev = googleEventById[reconcileRow.googleEventId];
           if (!gev) {
             if (primaryFetchComplete) {
-              await env.DB.prepare('DELETE FROM portal_events WHERE id = ?').bind(reconcileRow.id).run();
+              reconcileStmts.push(env.DB.prepare('DELETE FROM portal_events WHERE id = ?').bind(reconcileRow.id));
             }
             continue;
           }
@@ -2770,11 +2856,12 @@ async function handleApi(pathname, request, env, authedUserId) {
             !!reconcileRow.allDay !== gAllDay || (reconcileRow.location || '') !== gLocation ||
             (reconcileRow.memo || '') !== gMemo;
           if (changed) {
-            await env.DB.prepare(
+            reconcileStmts.push(env.DB.prepare(
               'UPDATE portal_events SET title = ?, eventDate = ?, startTime = ?, endTime = ?, allDay = ?, location = ?, memo = ?, updatedAt = ? WHERE id = ?'
-            ).bind(gTitle, gEventDate, gStartTime, gEndTime, gAllDay ? 1 : 0, gLocation, gMemo, new Date().toISOString(), reconcileRow.id).run();
+            ).bind(gTitle, gEventDate, gStartTime, gEndTime, gAllDay ? 1 : 0, gLocation, gMemo, new Date().toISOString(), reconcileRow.id));
           }
         }
+        if (reconcileStmts.length) await env.DB.batch(reconcileStmts);
       } catch (e) { /* 突き合わせに失敗しても予定取得自体は継続する */ }
       return json({ connected: true, email: calUser.googleEmail, events: events, viewingUserId: viewUserId, viewingUserName: calUser.name, isSelf: viewUserId === authedUserId });
     }
@@ -2985,110 +3072,190 @@ async function handleApi(pathname, request, env, authedUserId) {
   return json({ error: 'not_found' }, 404);
 }
 
-async function serveFile(pathname, env) {
+/* JSON配列として保存されているid一覧（approver2Json・confirmerJson・assigneeJsonなど）に
+ * 指定のuserIdが含まれるかどうかを確認する（壊れたJSON・null・配列でない値は「含まれない」扱い）。 */
+function jsonIdListIncludes(jsonText, userId) {
+  if (!jsonText) return false;
+  try {
+    var arr = JSON.parse(jsonText);
+    return Array.isArray(arr) && arr.indexOf(userId) !== -1;
+  } catch (e) {
+    return false;
+  }
+}
+
+/* ワークフロー申請の添付ファイル（/files/wfreq/:id）へのアクセス権を確認する。
+ * 申請に関係のない社員が、他人の申請の添付資料をURLから直接見られてしまう問題
+ * （コードレビュー指摘4）への対応。許可するのは次のいずれか：
+ *  - 自分がアップロードした本人（申請作成前のプレビュー段階も含む。R2のcustomMetadataで判定）
+ *  - その添付を参照している申請の申請者・承認者1・承認者2（複数可）・最終承認者・確認者（複数可）
+ *  - 管理者
+ * 申請がまだ存在しない（アップロード直後でfileNamesにまだ入っていない）場合は、
+ * アップロード本人以外には見せない。 */
+async function canAccessWorkflowFile(env, fileId, authedUserId, uploadedBy) {
+  if (uploadedBy && uploadedBy === authedUserId) return true;
+  if (await isAdminUser(env, authedUserId)) return true;
+  var row = await env.DB.prepare(
+    "SELECT applicantId, approver1Id, approver2Json, finalApproverId, confirmerJson FROM workflow_requests WHERE fileNames LIKE ?"
+  ).bind('%' + fileId + '%').first();
+  if (!row) return false;
+  if (row.applicantId === authedUserId || row.approver1Id === authedUserId || row.finalApproverId === authedUserId) return true;
+  if (jsonIdListIncludes(row.approver2Json, authedUserId)) return true;
+  if (jsonIdListIncludes(row.confirmerJson, authedUserId)) return true;
+  return false;
+}
+
+/* タスク添付ファイル（/files/taskfile/:id）へのアクセス権を確認する（上と同様の趣旨）。
+ * 許可するのは、アップロード本人・そのタスクの依頼者（requesterId）・担当者
+ * （assigneeJson、複数可）・管理者のみ。 */
+async function canAccessTaskFile(env, fileId, authedUserId, uploadedBy) {
+  if (uploadedBy && uploadedBy === authedUserId) return true;
+  if (await isAdminUser(env, authedUserId)) return true;
+  var row = await env.DB.prepare(
+    "SELECT requesterId, assigneeJson FROM tasks WHERE fileNames LIKE ?"
+  ).bind('%' + fileId + '%').first();
+  if (!row) return false;
+  if (row.requesterId === authedUserId) return true;
+  if (jsonIdListIncludes(row.assigneeJson, authedUserId)) return true;
+  return false;
+}
+
+async function serveFile(pathname, env, authedUserId) {
   if (pathname.indexOf('/files/wfreq/') === 0) {
     var wfFileReqId = decodeURIComponent(pathname.slice('/files/wfreq/'.length));
+    if (wfFileReqId.indexOf('/') !== -1) return new Response('Not found', { status: 404 });
     var wfFileObj = await env.MYOSOKU_BUCKET.get('wfreq/' + wfFileReqId);
     if (!wfFileObj) return new Response('Not found', { status: 404 });
-    var wfFileHeaders = new Headers();
-    wfFileObj.writeHttpMetadata(wfFileHeaders);
-    if (!wfFileHeaders.get('Content-Type')) wfFileHeaders.set('Content-Type', 'application/octet-stream');
+    var wfUploadedBy = wfFileObj.customMetadata && wfFileObj.customMetadata.uploadedBy;
+    if (!(await canAccessWorkflowFile(env, wfFileReqId, authedUserId, wfUploadedBy))) {
+      return new Response('Forbidden', { status: 403 });
+    }
     var wfFileName = (wfFileObj.customMetadata && wfFileObj.customMetadata.fileName) || 'file';
-    wfFileHeaders.set('Content-Disposition', 'inline; filename="' + encodeURIComponent(wfFileName) + '"');
-    wfFileHeaders.set('Cache-Control', 'private, max-age=0, must-revalidate');
+    var wfFileHeaders = fileResponseHeaders(wfFileObj.httpMetadata && wfFileObj.httpMetadata.contentType, wfFileName);
     return new Response(wfFileObj.body, { headers: wfFileHeaders });
   }
   if (pathname.indexOf('/files/taskfile/') === 0) {
     var taskFileReqId = decodeURIComponent(pathname.slice('/files/taskfile/'.length));
+    if (taskFileReqId.indexOf('/') !== -1) return new Response('Not found', { status: 404 });
     var taskFileObj = await env.MYOSOKU_BUCKET.get('taskfile/' + taskFileReqId);
     if (!taskFileObj) return new Response('Not found', { status: 404 });
-    var taskFileHeaders = new Headers();
-    taskFileObj.writeHttpMetadata(taskFileHeaders);
-    if (!taskFileHeaders.get('Content-Type')) taskFileHeaders.set('Content-Type', 'application/octet-stream');
+    var taskUploadedBy = taskFileObj.customMetadata && taskFileObj.customMetadata.uploadedBy;
+    if (!(await canAccessTaskFile(env, taskFileReqId, authedUserId, taskUploadedBy))) {
+      return new Response('Forbidden', { status: 403 });
+    }
     var taskFileName = (taskFileObj.customMetadata && taskFileObj.customMetadata.fileName) || 'file';
-    taskFileHeaders.set('Content-Disposition', 'inline; filename="' + encodeURIComponent(taskFileName) + '"');
-    taskFileHeaders.set('Cache-Control', 'private, max-age=0, must-revalidate');
+    var taskFileHeaders = fileResponseHeaders(taskFileObj.httpMetadata && taskFileObj.httpMetadata.contentType, taskFileName);
     return new Response(taskFileObj.body, { headers: taskFileHeaders });
   }
   if (pathname.indexOf('/files/wiki/') === 0) {
     var wikiFileId = decodeURIComponent(pathname.slice('/files/wiki/'.length));
+    if (wikiFileId.indexOf('/') !== -1) return new Response('Not found', { status: 404 });
+    /* Wikiは全社員が閲覧できる設計のため（アップロード・削除のみ管理者限定）、
+     * ここでの参加者チェックは行わない。 */
     var wikiRow = await env.DB.prepare('SELECT * FROM wiki_files WHERE id = ?').bind(wikiFileId).first();
     if (!wikiRow) return new Response('Not found', { status: 404 });
     var wikiObj = await env.MYOSOKU_BUCKET.get('wiki/' + wikiFileId);
     if (!wikiObj) return new Response('Not found', { status: 404 });
-    var wikiHeaders = new Headers();
-    wikiObj.writeHttpMetadata(wikiHeaders);
-    if (!wikiHeaders.get('Content-Type')) wikiHeaders.set('Content-Type', wikiRow.contentType || 'application/octet-stream');
-    wikiHeaders.set('Content-Disposition', 'inline; filename="' + encodeURIComponent(wikiRow.fileName || 'file') + '"');
-    wikiHeaders.set('Cache-Control', 'private, max-age=0, must-revalidate');
+    var wikiHeaders = fileResponseHeaders(wikiRow.contentType, wikiRow.fileName || 'file');
     return new Response(wikiObj.body, { headers: wikiHeaders });
   }
+  /* 物件情報（マイソク）PDF。ここだけは折り返しのURLエンコードされたスラッシュ
+   * （%2F）経由で wfreq/ や taskfile/ などのプレフィックス付きキーに
+   * すり抜けられないよう、idにスラッシュを含む場合は拒否する
+   * （コードレビュー指摘4：「URLの末尾をそのままキーにしていて、フォルダの
+   * 制限もない」の対応）。 */
   var id = decodeURIComponent(pathname.split('/').pop());
+  if (id.indexOf('/') !== -1) return new Response('Not found', { status: 404 });
   var obj = await env.MYOSOKU_BUCKET.get(id);
   if (!obj) return new Response('Not found', { status: 404 });
   var headers = new Headers();
-  obj.writeHttpMetadata(headers);
   headers.set('Content-Type', 'application/pdf');
+  headers.set('X-Content-Type-Options', 'nosniff');
   headers.set('Cache-Control', 'private, max-age=0, must-revalidate');
   return new Response(obj.body, { headers: headers });
 }
 
 export default {
   async fetch(request, env, ctx) {
-    var url = new URL(request.url);
-    var pathname = url.pathname;
-
-    if (pathname === '/api/login' && request.method === 'POST') {
-      return handleLogin(request, env);
-    }
-    if (pathname === '/api/logout' && request.method === 'POST') {
-      return handleLogout();
-    }
-    if (pathname === '/api/auth/users' && request.method === 'GET') {
-      return handleAuthUsersList(env);
-    }
-    if (pathname === '/api/auth/set-password' && request.method === 'POST') {
-      return handleSetPassword(request, env);
-    }
-    if (pathname === '/api/auth/google/callback' && request.method === 'GET') {
-      return handleGoogleAuthCallback(request, env);
-    }
-
-    var authed = await isAuthed(request, env);
-
-    if (pathname === '/api/auth/google/start' && request.method === 'GET') {
-      if (!authed) return Response.redirect(new URL('/', request.url).toString(), 302);
-      return handleGoogleAuthStart(request, env, authed);
-    }
-
-    if (pathname.startsWith('/api/')) {
-      if (!authed) return json({ error: 'unauthorized' }, 401);
-      return handleApi(pathname, request, env, authed);
-    }
-
-    if (pathname.startsWith('/files/')) {
-      if (!authed) return new Response('Unauthorized', { status: 401 });
-      return serveFile(pathname, env);
-    }
-
-    // ページ本体のルーティング（未ログインなら常にログインページを返す）。
-    // ただし画像などの実ファイルが public/ に存在する場合は、ログイン状態に
-    // 関わらずそのファイルをそのまま返す（index.html/login.htmlへの
-    // 強制書き換えで画像が壊れて見えてしまうのを防ぐ）。
-    if (!authed) {
-      if (pathname !== '/' && pathname !== '/index.html' && pathname !== '/login.html') {
-        var staticResp = await env.ASSETS.fetch(request);
-        if (staticResp.status !== 404) return staticResp;
+    /* 以前はこの最外周にtry/catchが無く、どこかで想定外の例外が起きると
+     * Cloudflareダッシュボードに生のエラーとして記録されるだけで、利用者には
+     * 素っ気ないエラー画面が返っていた（コードレビュー「エラー処理」指摘）。
+     * ここでまとめて受け止め、/api/・/files/ へのリクエストにはJSONで、それ以外
+     * にはシンプルなエラーページを返す。内側のハンドラ呼び出しは、ここで確実に
+     * 例外を拾えるよう return await の形にしている（reviewの指摘どおり、
+     * 単なる return handleApi(...) だと、ここのtry/catchでは拾えないため）。 */
+    try {
+      return await handleFetch(request, env, ctx);
+    } catch (e) {
+      /* Cloudflareダッシュボード・wrangler tailで原因を追えるよう、必ずログに残す
+       * （ここで握りつぶして何も出さないと調査できなくなるため）。 */
+      console.error('unhandled error:', e && e.stack ? e.stack : e);
+      var errUrl = new URL(request.url);
+      if (errUrl.pathname.startsWith('/api/') || errUrl.pathname.startsWith('/files/')) {
+        return json({ error: 'server_error' }, 500);
       }
-      return env.ASSETS.fetch(new Request(new URL('/login.html', request.url), request));
+      return new Response('エラーが発生しました。時間をおいて再度お試しください。', {
+        status: 500,
+        headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+      });
     }
-    if (pathname === '/login.html') {
-      return Response.redirect(new URL('/', request.url).toString(), 302);
-    }
-    if (pathname !== '/' && pathname !== '/index.html') {
-      var staticResp2 = await env.ASSETS.fetch(request);
-      if (staticResp2.status !== 404) return staticResp2;
-    }
-    return env.ASSETS.fetch(new Request(new URL('/index.html', request.url), request));
   }
 };
+
+async function handleFetch(request, env, ctx) {
+  var url = new URL(request.url);
+  var pathname = url.pathname;
+
+  if (pathname === '/api/login' && request.method === 'POST') {
+    return await handleLogin(request, env);
+  }
+  if (pathname === '/api/logout' && request.method === 'POST') {
+    return await handleLogout();
+  }
+  if (pathname === '/api/auth/users' && request.method === 'GET') {
+    return await handleAuthUsersList(env);
+  }
+  if (pathname === '/api/auth/set-password' && request.method === 'POST') {
+    return await handleSetPassword(request, env);
+  }
+  if (pathname === '/api/auth/google/callback' && request.method === 'GET') {
+    return await handleGoogleAuthCallback(request, env);
+  }
+
+  var authed = await isAuthed(request, env);
+
+  if (pathname === '/api/auth/google/start' && request.method === 'GET') {
+    if (!authed) return Response.redirect(new URL('/', request.url).toString(), 302);
+    return await handleGoogleAuthStart(request, env, authed);
+  }
+
+  if (pathname.startsWith('/api/')) {
+    if (!authed) return json({ error: 'unauthorized' }, 401);
+    return await handleApi(pathname, request, env, authed);
+  }
+
+  if (pathname.startsWith('/files/')) {
+    if (!authed) return new Response('Unauthorized', { status: 401 });
+    return await serveFile(pathname, env, authed);
+  }
+
+  // ページ本体のルーティング（未ログインなら常にログインページを返す）。
+  // ただし画像などの実ファイルが public/ に存在する場合は、ログイン状態に
+  // 関わらずそのファイルをそのまま返す（index.html/login.htmlへの
+  // 強制書き換えで画像が壊れて見えてしまうのを防ぐ）。
+  if (!authed) {
+    if (pathname !== '/' && pathname !== '/index.html' && pathname !== '/login.html') {
+      var staticResp = await env.ASSETS.fetch(request);
+      if (staticResp.status !== 404) return staticResp;
+    }
+    return await env.ASSETS.fetch(new Request(new URL('/login.html', request.url), request));
+  }
+  if (pathname === '/login.html') {
+    return Response.redirect(new URL('/', request.url).toString(), 302);
+  }
+  if (pathname !== '/' && pathname !== '/index.html') {
+    var staticResp2 = await env.ASSETS.fetch(request);
+    if (staticResp2.status !== 404) return staticResp2;
+  }
+  return await env.ASSETS.fetch(new Request(new URL('/index.html', request.url), request));
+}

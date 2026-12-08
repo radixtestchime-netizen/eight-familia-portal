@@ -217,8 +217,8 @@
     if (!pw) return;
 
     if (isSetupLink) {
-      if (pw.length < 4) {
-        showError('パスワードは4文字以上で入力してください。');
+      if (pw.length < 8) {
+        showError('パスワードは8文字以上で入力してください。');
         return;
       }
       if (pw !== pwConfirmInput.value) {
@@ -246,10 +246,12 @@
       }
       btn.disabled = false;
       updateFormMode();
-      if (res.data && res.data.error === 'wrong_password') {
-        showError('パスワードが正しくありません。');
+      if (res.data && res.data.error === 'invalid_credentials') {
+        showError('ユーザーIDまたはパスワードが正しくありません。');
+      } else if (res.data && res.data.error === 'rate_limited') {
+        showError('ログイン試行が多すぎます。しばらく時間をおいて再度お試しください。');
       } else if (res.data && res.data.error === 'password_too_short') {
-        showError('パスワードは4文字以上で入力してください。');
+        showError('パスワードは8文字以上で入力してください。');
       } else if (res.data && res.data.error === 'already_set') {
         showError('このユーザーは既にパスワードが設定されています。通常のログインをお試しください。');
       } else if (res.data && res.data.error === 'invalid_or_expired_token') {
