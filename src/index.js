@@ -1,0 +1,3094 @@
+/* エイトファミリア社内ポータル - Cloudflare Worker バックエンド
+ * 役割:
+ *  - 簡易パスワードによるサイト全体のアクセス制御（署名付きCookieセッション）
+ *  - 物件情報の登録・一覧をD1データベースに保存
+ *  - マイソクPDFをR2に保存・配信
+ *  - プッシュ通知（Web Push／VAPID）の送信
+ */
+import webpush from 'web-push';
+
+const PROPERTY_FIELDS = [
+  'status', 'endSettlementDate', 'bank', 'propertyName', 'sourceSite',
+  'sourceSiteDate', 'price', 'saleStartDate', 'cancellationDate',
+  'customerName', 'assignee', 'registrationStatus', 'salesActivity',
+  'management', 'notes', 'myosokuAssetId'
+];
+
+/* quickLinks: 「よく使うリンク」をユーザーごとに追加・削除できるようにするための項目。
+ * {title, url}[] をJSON文字列として1列（TEXT）に保存する。 */
+const USER_EDITABLE_FIELDS = ['department', 'role', 'quickLinks', 'title', 'workflowLastSeenAt', 'themeAccent', 'themeBg', 'calendarColor', 'calendarWatchIds', 'calendarViewMode', 'notifyEmail'];
+
+const PROGRESS_FIELDS = [
+  'propertyId', 'progressStatus', 'settlementDate', 'purchaseNo', 'roomNumber', 'companion', 'site', 'notes',
+  // 契約
+  'contractReferrer', 'contractInterestRate', 'contractJaccsPhone', 'contractMiscFeeType',
+  'contractOffice1', 'contractCredit', 'contractSealCert', 'contractVideoWatched',
+  // 審査
+  'screeningEcpj', 'screeningYears', 'screeningJaccsDate', 'screeningEstimatedDate',
+  'screeningRequest1', 'screeningRepaymentSheet', 'screeningResidenceCert', 'screeningPaymentConfirm',
+  // 日程調整
+  'scheduleInterestRate', 'schedulePersonalCredit', 'scheduleJaccsTime', 'scheduleMiscFeeType',
+  'scheduleLoanChange1', 'scheduleApplication', 'scheduleTaxRecent', 'scheduleSavingsEvidence',
+  // 決済業務
+  'settlementYears', 'settlementPersonalCreditRequestDate', 'settlementBankIdentityCheck', 'settlementRemainingBalance',
+  'settlementInvoiceCheck1', 'settlementIdentity', 'settlementTaxPrevYear', 'settlementOrPasswordSetup',
+  // 司法書士
+  'scrivenerCollection', 'scrivenerMainScreening', 'scrivenerBankDate', 'scrivenerPurchaseSettlement',
+  'scrivenerCustomerCollection1', 'scrivenerRtHomeDocs', 'scrivenerTaxTwoYearsAgo', 'scrivenerOrVideoWatched',
+  // 必要書類
+  'docsVacancy', 'docsMainScreeningRequestDate', 'docsBankTime', 'docsAcDate',
+  'docsShipping1', 'docsWithholding', 'docsTaxDirectRecent', 'docsOrPreSettlement',
+  // 公的書類
+  'officialContractDate', 'officialMissingDocs', 'officialSettlementPayment', 'officialOpsDeptDate',
+  'officialOffice2', 'officialTaxFinalized', 'officialTaxPrevYearPayment', 'officialOrTwoDaysBefore',
+  // 金融機関別対応
+  'bankContractDocPrep', 'bankStampDuty', 'bankPayment', 'bankPaymentDate', 'bankInsuranceIssued',
+  'bankResidenceCheck', 'bankCashType',
+  'bankSettlementDate', 'bankSettlementTime', 'bankSettlementLocation', 'bankDocsHandover',
+  'bankScrivenerCallTime1', 'bankScrivenerCallDate', 'bankScrivenerCallTime2',
+  'bankLoanSettlementDoc', 'bankFireInsuranceCreate', 'bankFireInsuranceStore', 'bankFireInsuranceBooking', 'bankValuationCert',
+  'bankRequest2'
+];
+
+/* D1（Cloudflareのデータベース）は1テーブルにつき列数の上限が100までのため、
+ * 金融機関別対応の残りの項目（②融資額変更以降）は progress_bank_ext という
+ * 別テーブルに分けて保存し、API側で1件のレコードとして結合して返す。 */
+const BANK_EXT_FIELDS = [
+  'bankLoanChange2', 'bankInvoiceCheck2', 'bankCustomerCollection2', 'bankShipping2',
+  'bankQualification', 'bankPayslip', 'bankOwnedPropertyRepaymentSchedule', 'bankOwnedPropertyCertificate',
+  'bankOwnedPropertyLease', 'bankAccount', 'bankAccountOpeningStatus', 'bankGroupCreditInsurance', 'bankHealthCheckup',
+  'bankTaxTwoYearsAgoPayment', 'bankResidentTaxRecentPayment', 'bankResidentTaxPrevYearPayment', 'bankAddressHistory', 'bankTaxPayment',
+  'bankSbjRiskConfirmation', 'bankSbjWorkHistory', 'bankSbjRepaymentCheck', 'bankSbjPreSettlement', 'bankSbjFireUpload',
+  'bankRExpenseDetail', 'bankRResidenceCheck', 'bankUiFireInsurance'
+];
+
+/* ここから「物件登録 / 販売中物件一覧 / 案件進捗表」の新セット。
+ * 既存の properties / progress_records とは完全に独立した新規テーブル（properties2 / deals2）。
+ * id・propertyNo・status・createdAt・updatedAt は別管理のため PROPERTY2_FIELDS には含めない。 */
+const PROPERTY2_FIELDS = [
+  'propertyName', 'category', 'postalCode', 'address',
+  'railway1', 'station1', 'walk1', 'railway2', 'station2', 'walk2',
+  'builtDate', 'buildingManager', 'structure', 'totalUnits', 'buildingArea', 'totalExclusiveArea',
+  'roomNumber', 'layout', 'direction', 'exclusiveAreaWall', 'exclusiveAreaRegistry', 'equipment',
+  'appraisalBank', 'insightValuation', 'saleStartDate', 'valuationDate', 'salesMargin', 'distributionMargin', 'pocasaMargin', 'valuationAmount',
+  'leaseGuaranteeDocDate', 'keyReceivedDate', 'contractDocReceivedDate',
+  'managementFee', 'repairReserveFee', 'managementReserveFee', 'repairReserveFund',
+  'propertyTaxLand', 'propertyTaxBuilding', 'cityPlanningTaxLand', 'cityPlanningTaxBuilding', 'totalFixedCityTax',
+  'seller', 'broker', 'outsourcingContractor', 'stampDuty',
+  'purchasePrice', 'purchaseDeposit', 'purchaseInterim', 'purchaseBalance', 'purchaseBrokerFee', 'purchaseOutsourcingFee', 'purchaseTotalPrice',
+  'occupiedOrVacant', 'rent', 'managementFeeRental', 'depositGuarantee', 'otherRentalRelated',
+  'priorContractExists', 'docDeadline', 'missingDocs', 'purchaseContractDate', 'purchaseSite', 'purchaseSettlementDate',
+  'registrationType', 'scrivenerPurchase1', 'scrivenerPurchase2', 'cancellationDate',
+  'borrowingBank', 'borrowingAmount', 'borrowingDeadline', 'borrowingInterestRate', 'scrivenerBorrowing', 'borrowingCancellationDate',
+  /* 販売中物件一覧のトップ画面表示項目、および物件登録画面からのマイソク登録用（後日追加） */
+  'endSettlementDate', 'bank', 'customerName', 'assignee', 'salesActivity', 'management', 'registrationStatus',
+  'sbjStatus', 'aeonStatus', 'myosokuAssetId', 'sbjMyosokuAssetId', 'aeonMyosokuAssetId',
+  'notes'
+];
+
+/* deals2（案件進捗表）。id・property2Id・createdAt・updatedAt は別管理のため含めない。
+ * dealXxx は物件情報の新規登録項目と同じもの（案件化フォーム）、それ以外は進捗管理表エクセル由来。 */
+const DEAL_FIELDS = [
+  'dealStatus', 'dealEndSettlementDate', 'dealBank', 'dealSourceSite', 'dealSourceSiteDate', 'dealPrice',
+  'dealSaleStartDate', 'dealCancellationDate', 'dealCustomerName', 'dealAssignee', 'dealRegistrationStatus',
+  'dealSalesActivity', 'dealManagement', 'dealNotes', 'dealMyosokuAssetId',
+  // 申込
+  'appPrice', 'appLoanAmount', 'appInterestRate', 'appYears', 'appCustomerType', 'appFinalTaxReturn', 'appMiscFee', 'appCb', 'appPocasa',
+  // 必要書類
+  'docsAppForm', 'docsDealConfirm', 'docsCbSvConfirm', 'docsAccountIssue', 'docsWorkHistory',
+  'docsLicense', 'docsInsuranceCard', 'docsWithholding', 'docsTaxCert', 'docsResidentCert', 'docsSealCert',
+  'docsFinalTaxReturn2', 'docsTaxPaymentCert', 'docsHomeCert', 'docsOwnedPropRepaySchedule', 'docsOwnedPropLease',
+  'docsOwnedPropCert', 'docsOtherLoanRepaySchedule', 'docsQualification',
+  'docsApurausTax', 'docsApurausSealCert',
+  // スケジュール（SBJ/イオン選択）
+  'scheduleBankChoice',
+  'sbjApplicationDate', 'sbjWebSendDate', 'sbjSend', 'sbjExplainContractDate', 'sbjTime', 'sbjSend2',
+  'sbjProgress', 'sbjBankTelResponse', 'sbjGroupCreditInsurance', 'sbjVideoWatched', 'sbjPostApprovalProcess',
+  'sbjSettlementDateTime', 'sbjSettlementLocation', 'sbjSettlementDocsHandover', 'sbjSettlementDate',
+  'aeonApplicationDate', 'aeonWebSendDate', 'aeonSend', 'aeonExplainContractDate', 'aeonTime', 'aeonSend2',
+  'aeonProgress', 'aeonSettlementDocsReceive', 'aeonVideoWatched', 'aeonAccountRegistration',
+  'aeonSettlementDateTime', 'aeonSettlementLocation', 'aeonSettlementDocsHandover', 'aeonSettlementDate',
+  // 金消
+  'closingDate', 'closingTime', 'closingLocation', 'closingAttendee', 'closingScrivener',
+  'closingRegistrationRequestMail', 'closingFireInsuranceRequestMail', 'closingBuildingMgmtDocs',
+  'closingMgmtOutsourceContract', 'closingPocasa', 'closingInvoice'
+];
+
+/* 「進捗管理表」（レガシーのExcel進捗管理表を再現した新しい独立画面）用のフィールド一覧。
+ * 既存の properties2 / deals2 / progress_records とは完全に独立した新規テーブル
+ * （progress_table_deals）・新規画面。 id・createdAt・updatedAt は別管理のため含めない。 */
+/* 「進捗管理表」の一覧・検索に使う基本項目。D1（SQLite）のテーブル列数上限に
+ * 収まるよう、この基本項目だけを実列として持つ（progress_table_deals）。
+ * id・createdAt・updatedAt は別管理のため含めない。 */
+const PT_DEAL_BASE_FIELDS = [
+  'purchaseNo', 'propertyName', 'roomNumber', 'assignee', 'companion', 'site', 'settlementDate',
+  'contractorName', 'bankName', 'referrer', 'progressStatus', 'notes'
+];
+
+/* グループ化された詳細項目（物件情報・契約・審査…金融機関別対応）。列数が非常に多く
+ * （130以上）、D1は1テーブルあたりの列数に上限があり実列化できないため、
+ * progress_table_deals.dataJson にまとめてJSON文字列として保存する。
+ * 保存・取得時にこの一覧を使って dataJson ⇔ フラットなオブジェクトを相互変換する
+ * （insertPtDeal／updatePtDeal／GET一覧の展開処理を参照）。 */
+const PT_DEAL_GROUP_FIELDS = [
+  // 物件情報
+  'piAddress', 'piNearestStation', 'piRailway', 'piNewOrUsed', 'piWalkMinutes', 'piTiming',
+  'piMgmtFee', 'piRepairReserve', 'piMgmtReserve', 'piReserveFund', 'piRent', 'piDepositOther',
+  'piPropertyTax', 'piCityPlanningTax', 'piSeller', 'piBroker', 'piMarketingContractor',
+  'piPurchasePrice', 'piEarnestMoney', 'piBalance', 'piPurchaseFee', 'piOutsourcingFee',
+  'piPurchaseInterestDate', 'piPurchaseSettlementDate', 'piRegistrationType', 'piReserveDeadline',
+  'piBorrowingAmount', 'piBorrowingDeadline', 'piInterestRate', 'piLoanAmount', 'piBorrowingBank',
+  'piScrivenerHandling', 'piGracePeriodDate', 'piPurchaseNotes', 'piValuationBank',
+  'piFullNextPercent', 'piBalanceOfPayments', 'piFireInsuranceTel', 'piApplicationMethod', 'piApplicationDate',
+  // 契約
+  'coEcpj', 'coInterestRate', 'coYears', 'coCollection', 'coVacancy', 'coScheduledDate',
+  'coDocPrep', 'coStamp', 'coPayment', 'coPaymentDate', 'coInsuranceIssue',
+  // 審査
+  'scInterestRate', 'scYears', 'scPersonalCredit', 'scPersonalCreditDate', 'scMainReview',
+  'scMainReviewDate', 'scMissingDocs', 'scEmploymentCheck', 'scMoneyType',
+  // 日程調整
+  'sdJaccsPhone', 'sdJaccsDate', 'sdJaccsTime', 'sdBankIdCheck', 'sdBankDate', 'sdBankTime',
+  // 決済業務
+  'stMiscFeeExists', 'stRepaymentDate', 'stMiscFeeType', 'stBalance', 'stPurchaseStatement',
+  'stAcDate', 'stOpsDeptDate', 'stLoanStatement', 'stFirePrep', 'stFireFiled', 'stFireBooked', 'stValuationCert',
+  // 司法書士①
+  'sv1Office', 'sv1Request', 'sv1TaxChange', 'sv1InvoiceConfirm', 'sv1CustomerCollect', 'sv1Shipping',
+  // 司法書士②
+  'sv2Office', 'sv2Request', 'sv2LoanChange', 'sv2InvoiceConfirm', 'sv2CustomerCollect', 'sv2Shipping',
+  // 必要書類
+  'dnCreditHistory', 'dnRepayRatioSheet', 'dnApplicationForm', 'dnIdentity', 'dnRtHomeDoc',
+  'dnWithholding', 'dnFinalTaxReturn', 'dnQualification', 'dnPayslip', 'dnOwnedPropRepaySchedule',
+  'dnOwnedPropCert', 'dnOwnedPropAsset', 'dnAccount', 'dnAccountOpenStatus', 'dnGroupCreditInsurance', 'dnHealthCheck',
+  // 公的書類
+  'pdSealCert', 'pdResidentCert', 'pdTaxRecent', 'pdTaxLastYear', 'pdTaxTwoYearsAgo',
+  'pdTaxPaymentRecent', 'pdTaxPaymentLastYear', 'pdTaxPaymentTwoYearsAgo', 'pdResidentTaxRecent',
+  'pdResidentTaxLastYear', 'pdAddressHistory', 'pdTaxPayment',
+  // 金融機関別対応
+  'bsJutakuVideo', 'bsTransferConfirmDoc', 'bsDepositEvidence', 'bsOrPasswordSetup', 'bsOrAssetCheck',
+  'bsOrPreSettlement', 'bsOrTwoDayPrior', 'bsSbjRiskDoc', 'bsSbjProposal', 'bsSbjRepayRatioConfirm',
+  'bsSbjPreSettlement', 'bsSbjFireUpload', 'bsRMiscFeeDetail', 'bsREmploymentCheck', 'bsUiFireInsurance'
+];
+
+/* 賃貸空室管理表（vacancy_listings）。既存のどのテーブルとも独立した新規テーブル。
+ * id・createdAt・updatedAt は別管理のため含めない。floorPlanAssetId は募集図面
+ * PDFを /api/upload にアップロードした結果のID（deals2.dealMyosokuAssetId と同じ考え方）。 */
+const VACANCY_FIELDS = [
+  'propertyName', 'applicationStatus', 'moveOutDate', 'moveInAvailableDate', 'floorPlanAssetId',
+  'keyBoxLocation', 'keyBoxNumber', 'campaignInfo', 'notes'
+];
+
+/* 顧客マスタ（customers）。既存の物件情報／物件登録とは独立した新規テーブル。
+ * id・customerNo・name・propertyLoans・otherLoans・createdAt・updatedAt は
+ * 別管理のため CUSTOMER_FIELDS には含めない。
+ * propertyLoans（所有物件の借入情報）・otherLoans（その他借入情報）はお客様によって
+ * 件数が異なるため、それぞれ配列をJSON文字列としてTEXT列に保存する。 */
+const CUSTOMER_FIELDS = [
+  'inflowSource', 'assignee', 'kana', 'gender', 'birthDate', 'age',
+  'phone', 'email', 'familyStructure', 'postalCode', 'address', 'housingType', 'rentOrLoan',
+  'employer', 'employerAddress', 'employmentDate', 'yearsOfService', 'annualIncome',
+  'documentMailingAddress'
+];
+
+const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 30; // 30日
+
+function json(data, status) {
+  return new Response(JSON.stringify(data), {
+    status: status || 200,
+    headers: { 'Content-Type': 'application/json; charset=utf-8' }
+  });
+}
+
+/* アップロードされたファイル（ワークフロー添付・タスク添付・Wiki添付）の配信時に
+ * 付けるヘッダーを決める。ブラウザが申告したContent-Typeをそのまま信じて
+ * Content-Disposition: inline で返していたため、HTMLやSVGをアップロードされると
+ * ポータルと同じオリジンでJavaScriptが実行できてしまう（保存型XSS）問題があった。
+ * 画像・PDFなど「中身を見るだけで安全」と確認できる種類だけ inline（プレビュー）を
+ * 許可し、それ以外はすべて attachment（ダウンロードのみ）にする。あわせて
+ * X-Content-Type-Options: nosniff を必ず付け、ブラウザ側での種類の自動判定（スニッフィング）
+ * によるすり抜けも防ぐ。 */
+var SAFE_INLINE_CONTENT_TYPES = [
+  'image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/bmp', 'application/pdf'
+];
+function fileResponseHeaders(contentType, fileName) {
+  var headers = new Headers();
+  var safeType = (contentType || '').split(';')[0].trim().toLowerCase();
+  var isSafeInline = SAFE_INLINE_CONTENT_TYPES.indexOf(safeType) !== -1;
+  headers.set('Content-Type', isSafeInline ? safeType : 'application/octet-stream');
+  headers.set('X-Content-Type-Options', 'nosniff');
+  var disposition = isSafeInline ? 'inline' : 'attachment';
+  headers.set('Content-Disposition', disposition + '; filename="' + encodeURIComponent(fileName || 'file') + '"');
+  headers.set('Cache-Control', 'private, max-age=0, must-revalidate');
+  return headers;
+}
+
+function toBase64Url(bytes) {
+  var bin = '';
+  for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+async function hmacSign(value, secret) {
+  var enc = new TextEncoder();
+  var key = await crypto.subtle.importKey(
+    'raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']
+  );
+  var sig = await crypto.subtle.sign('HMAC', key, enc.encode(value));
+  return toBase64Url(new Uint8Array(sig));
+}
+
+/* セッションCookieは「どのユーザーとしてログインしているか」を保持する
+ * （userId + 有効期限をHMAC署名）。以前の「サイト共通パスワード」方式から、
+ * ユーザーごとの本人認証（初回ログイン時にパスワードを設定）へ切り替えた。 */
+async function makeSessionCookie(env, userId) {
+  var exp = Date.now() + SESSION_MAX_AGE_SECONDS * 1000;
+  var payload = userId + '|' + String(exp);
+  var sig = await hmacSign(payload, env.SESSION_SECRET);
+  var token = payload + '.' + sig;
+  return 'session=' + encodeURIComponent(token) +
+    '; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=' + SESSION_MAX_AGE_SECONDS;
+}
+
+function clearSessionCookie() {
+  return 'session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0';
+}
+
+/* Cookieが有効なら、ログイン中のユーザーIDを返す（無効・期限切れなら false）。 */
+async function isAuthed(request, env) {
+  var cookieHeader = request.headers.get('Cookie') || '';
+  var match = cookieHeader.match(/(?:^|;\s*)session=([^;]+)/);
+  if (!match) return false;
+  var token = decodeURIComponent(match[1]);
+  var parts = token.split('.');
+  if (parts.length !== 2) return false;
+  var payload = parts[0], sig = parts[1];
+  var expected = await hmacSign(payload, env.SESSION_SECRET);
+  if (expected !== sig) return false;
+  var sep = payload.lastIndexOf('|');
+  if (sep === -1) return false;
+  var userId = payload.slice(0, sep);
+  var exp = Number(payload.slice(sep + 1));
+  if (!userId || isNaN(exp) || exp < Date.now()) return false;
+  return userId;
+}
+
+function toHex(bytes) {
+  var hex = '';
+  for (var i = 0; i < bytes.length; i++) {
+    var h = bytes[i].toString(16);
+    hex += h.length === 1 ? '0' + h : h;
+  }
+  return hex;
+}
+
+function fromHex(hex) {
+  var bytes = new Uint8Array(hex.length / 2);
+  for (var i = 0; i < bytes.length; i++) bytes[i] = parseInt(hex.substr(i * 2, 2), 16);
+  return bytes;
+}
+
+function randomSaltHex() {
+  return toHex(crypto.getRandomValues(new Uint8Array(16)));
+}
+
+/* パスワードはPBKDF2（SHA-256・10万回反復）でユーザーごとのsalt付きハッシュとして保存する。
+ * 平文パスワードやハッシュをAPIレスポンスに含めてはいけない。 */
+async function hashPassword(password, saltHex) {
+  var enc = new TextEncoder();
+  var keyMaterial = await crypto.subtle.importKey('raw', enc.encode(password), { name: 'PBKDF2' }, false, ['deriveBits']);
+  var bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: fromHex(saltHex), iterations: 100000, hash: 'SHA-256' },
+    keyMaterial,
+    256
+  );
+  return toHex(new Uint8Array(bits));
+}
+
+function timingSafeEqualHex(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+  var result = 0;
+  for (var i = 0; i < a.length; i++) result |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return result === 0;
+}
+
+async function verifyPassword(password, saltHex, expectedHashHex) {
+  var computed = await hashPassword(password, saltHex);
+  return timingSafeEqualHex(computed, expectedHashHex);
+}
+
+/* 使い捨ての初回設定トークン用。トークン自体は高いエントロピーの乱数なので
+ * 低速なPBKDF2は不要で、SHA-256のダイジェストをDBに保存する（漏れても
+ * トークンそのものは復元できない）。 */
+async function sha256Hex(value) {
+  var enc = new TextEncoder();
+  var digest = await crypto.subtle.digest('SHA-256', enc.encode(value));
+  return toHex(new Uint8Array(digest));
+}
+
+function randomUrlSafeToken() {
+  return toBase64Url(crypto.getRandomValues(new Uint8Array(24)));
+}
+
+var PASSWORD_SETUP_TOKEN_TTL_MS = 48 * 60 * 60 * 1000; // 48時間
+
+/* 未認証でも呼べる、ログイン画面用のユーザー一覧。
+ * 以前はここに hasPassword（パスワード設定済みかどうか）を含めており、
+ * ログイン画面がそれを見て「初回ログイン＝誰でもパスワードを新規に設定できる」
+ * 画面に自動で切り替えていたため、未設定のユーザーIDさえ分かれば本人以外でも
+ * パスワードを設定してログインできてしまっていた（アカウント乗っ取りの穴）。
+ * 初回設定・リセット後の再設定は、管理者が発行する使い捨てトークン付きの
+ * リンク（handleIssuePasswordSetupLink）経由でしか行えないようにしたため、
+ * この一覧はもう hasPassword を返す必要が無く、返さない。 */
+async function handleAuthUsersList(env) {
+  var result = await env.DB.prepare('SELECT id, name, department, title FROM users ORDER BY name').all();
+  var rows = (result.results || []).map(function (u) {
+    return { id: u.id, name: u.name, department: u.department, title: u.title };
+  });
+  return json(rows);
+}
+
+/* 初回ログイン時／管理者によるリセット後のパスワード設定。
+ * 管理者が発行した使い捨てトークン（handleIssuePasswordSetupLink）が
+ * 有効な場合のみ実行できる（userIdを知っているだけでは実行できない）。 */
+async function handleSetPassword(request, env) {
+  var body;
+  try { body = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+  if (!body || typeof body.userId !== 'string' || typeof body.password !== 'string' || typeof body.token !== 'string' || !body.token) {
+    return json({ error: 'invalid_request' }, 400);
+  }
+  if (body.password.length < 4) return json({ error: 'password_too_short' }, 400);
+  var user = await env.DB.prepare('SELECT id, passwordHash, passwordSetupTokenHash, passwordSetupTokenExpiresAt FROM users WHERE id = ?').bind(body.userId).first();
+  if (!user) return json({ error: 'user_not_found' }, 404);
+  if (user.passwordHash) return json({ error: 'already_set' }, 409);
+  if (!user.passwordSetupTokenHash || !user.passwordSetupTokenExpiresAt) return json({ error: 'invalid_or_expired_token' }, 403);
+  if (new Date(user.passwordSetupTokenExpiresAt).getTime() < Date.now()) return json({ error: 'invalid_or_expired_token' }, 403);
+  var providedHash = await sha256Hex(body.token);
+  if (!timingSafeEqualHex(providedHash, user.passwordSetupTokenHash)) return json({ error: 'invalid_or_expired_token' }, 403);
+  var salt = randomSaltHex();
+  var hash = await hashPassword(body.password, salt);
+  await env.DB.prepare('UPDATE users SET passwordHash = ?, passwordSalt = ?, passwordSetupTokenHash = NULL, passwordSetupTokenExpiresAt = NULL WHERE id = ?')
+    .bind(hash, salt, user.id).run();
+  var cookie = await makeSessionCookie(env, user.id);
+  return new Response(JSON.stringify({ ok: true }), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Set-Cookie': cookie }
+  });
+}
+
+async function handleLogin(request, env) {
+  var body;
+  try { body = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+  if (!body || typeof body.userId !== 'string' || typeof body.password !== 'string') {
+    return json({ error: 'invalid_request' }, 400);
+  }
+  var user = await env.DB.prepare('SELECT id, passwordHash, passwordSalt FROM users WHERE id = ?').bind(body.userId).first();
+  if (!user) return json({ error: 'user_not_found' }, 404);
+  if (!user.passwordHash) return json({ error: 'no_password_set' }, 400);
+  var ok = await verifyPassword(body.password, user.passwordSalt, user.passwordHash);
+  if (!ok) return json({ error: 'wrong_password' }, 401);
+  var cookie = await makeSessionCookie(env, user.id);
+  return new Response(JSON.stringify({ ok: true }), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Set-Cookie': cookie }
+  });
+}
+
+function handleLogout() {
+  return new Response(JSON.stringify({ ok: true }), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Set-Cookie': clearSessionCookie() }
+  });
+}
+
+/* ---- Googleカレンダー連携（OAuth 2.0） ----
+ * Googleはユーザー名・パスワードでのAPI連携を提供していない（廃止済み）ため、
+ * 「Googleでログイン」の同意画面を経由するOAuth 2.0 フローで実装する。
+ * 各従業員のGoogleパスワードはこのアプリに一切入力・保存されない。
+ *
+ * 利用には事前に、Google Cloud Consoleで発行した下記2つの値を
+ * Cloudflare Workersのシークレットとして登録しておく必要がある:
+ *   wrangler secret put GOOGLE_CLIENT_ID
+ *   wrangler secret put GOOGLE_CLIENT_SECRET
+ * また、OAuthクライアントの「承認済みのリダイレクトURI」に、
+ * このWorkerのドメイン + "/api/auth/google/callback" を登録しておくこと。
+ */
+/* calendar.events: 予定の閲覧に加えて作成・更新・削除も行えるようにする
+ * （ポータル内の予定を、作成者本人の実際のGoogleカレンダーにも反映するため）。
+ * すでに calendar.readonly のみで連携済みのユーザーは、この権限が有効になる前に
+ * 一度「連携する」からやり直して同意し直す必要がある（旧トークンのままでは
+ * 書き込み系APIが権限不足で失敗するだけで、閲覧は従来どおり動作する）。 */
+const GOOGLE_OAUTH_SCOPE = 'https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.readonly https://www.googleapis.com/auth/userinfo.email';
+const GOOGLE_AUTH_ENDPOINT = 'https://accounts.google.com/o/oauth2/v2/auth';
+const GOOGLE_TOKEN_ENDPOINT = 'https://oauth2.googleapis.com/token';
+const GOOGLE_STATE_MAX_AGE_MS = 10 * 60 * 1000; // 10分（やり直し促進・CSRF対策）
+
+function googleRedirectUri(request) {
+  var url = new URL(request.url);
+  return url.origin + '/api/auth/google/callback';
+}
+
+async function handleGoogleAuthStart(request, env, userId) {
+  if (!env.GOOGLE_CLIENT_ID) {
+    return new Response(
+      'Googleカレンダー連携が未設定です。管理者がGoogle Cloud ConsoleでOAuthクライアントを発行し、' +
+      'GOOGLE_CLIENT_ID・GOOGLE_CLIENT_SECRETを設定する必要があります。',
+      { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } }
+    );
+  }
+  var statePayload = userId + '|' + String(Date.now());
+  var sig = await hmacSign(statePayload, env.SESSION_SECRET);
+  var state = statePayload + '.' + sig;
+  var params = new URLSearchParams({
+    client_id: env.GOOGLE_CLIENT_ID,
+    redirect_uri: googleRedirectUri(request),
+    response_type: 'code',
+    scope: GOOGLE_OAUTH_SCOPE,
+    access_type: 'offline',
+    prompt: 'consent',
+    include_granted_scopes: 'true',
+    state: state
+  });
+  return Response.redirect(GOOGLE_AUTH_ENDPOINT + '?' + params.toString(), 302);
+}
+
+async function handleGoogleAuthCallback(request, env) {
+  var url = new URL(request.url);
+  var portalUrl = url.origin + '/';
+  var code = url.searchParams.get('code');
+  var state = url.searchParams.get('state');
+
+  if (url.searchParams.get('error') || !code || !state || !env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) {
+    return Response.redirect(portalUrl + '?google=error', 302);
+  }
+
+  var stateParts = state.split('.');
+  if (stateParts.length !== 2) return Response.redirect(portalUrl + '?google=error', 302);
+  var statePayload = stateParts[0], stateSig = stateParts[1];
+  var expectedSig = await hmacSign(statePayload, env.SESSION_SECRET);
+  if (expectedSig !== stateSig) return Response.redirect(portalUrl + '?google=error', 302);
+  var sep = statePayload.lastIndexOf('|');
+  if (sep === -1) return Response.redirect(portalUrl + '?google=error', 302);
+  var userId = statePayload.slice(0, sep);
+  var ts = Number(statePayload.slice(sep + 1));
+  if (!userId || isNaN(ts) || (Date.now() - ts) > GOOGLE_STATE_MAX_AGE_MS) {
+    return Response.redirect(portalUrl + '?google=error', 302);
+  }
+
+  var tokenRes;
+  try {
+    tokenRes = await fetch(GOOGLE_TOKEN_ENDPOINT, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        code: code,
+        client_id: env.GOOGLE_CLIENT_ID,
+        client_secret: env.GOOGLE_CLIENT_SECRET,
+        redirect_uri: googleRedirectUri(request),
+        grant_type: 'authorization_code'
+      }).toString()
+    });
+  } catch (e) {
+    return Response.redirect(portalUrl + '?google=error', 302);
+  }
+  if (!tokenRes.ok) return Response.redirect(portalUrl + '?google=error', 302);
+  var tokenData = await tokenRes.json();
+  if (!tokenData.access_token) return Response.redirect(portalUrl + '?google=error', 302);
+
+  var googleEmail = '';
+  try {
+    var profileRes = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
+      headers: { Authorization: 'Bearer ' + tokenData.access_token }
+    });
+    if (profileRes.ok) {
+      var profile = await profileRes.json();
+      googleEmail = profile.email || '';
+    }
+  } catch (e) { /* 取得できなくても連携自体は続行する */ }
+
+  var expiry = Date.now() + (Number(tokenData.expires_in || 3600) * 1000);
+  var now = new Date().toISOString();
+
+  /* refresh_tokenはユーザーが初めて同意した時にしか返ってこないため、
+   * 再連携などで返ってこなかった場合は既存の値を保持する。 */
+  if (tokenData.refresh_token) {
+    await env.DB.prepare(
+      'UPDATE users SET googleAccessToken = ?, googleRefreshToken = ?, googleTokenExpiry = ?, googleEmail = ?, googleConnectedAt = ? WHERE id = ?'
+    ).bind(tokenData.access_token, tokenData.refresh_token, expiry, googleEmail, now, userId).run();
+  } else {
+    await env.DB.prepare(
+      'UPDATE users SET googleAccessToken = ?, googleTokenExpiry = ?, googleEmail = ?, googleConnectedAt = ? WHERE id = ?'
+    ).bind(tokenData.access_token, expiry, googleEmail, now, userId).run();
+  }
+
+  return Response.redirect(portalUrl + '?google=connected', 302);
+}
+
+/* アクセストークンの有効期限が近い／切れている場合はrefresh_tokenで更新する。
+ * 連携されていない、またはrefresh_tokenが無い場合は null を返す。 */
+async function getValidGoogleAccessToken(env, user) {
+  if (!user || !user.googleRefreshToken) return null;
+  if (user.googleAccessToken && user.googleTokenExpiry && Number(user.googleTokenExpiry) > Date.now() + 60000) {
+    return user.googleAccessToken;
+  }
+  if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) return null;
+  var res;
+  try {
+    res = await fetch(GOOGLE_TOKEN_ENDPOINT, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: env.GOOGLE_CLIENT_ID,
+        client_secret: env.GOOGLE_CLIENT_SECRET,
+        refresh_token: user.googleRefreshToken,
+        grant_type: 'refresh_token'
+      }).toString()
+    });
+  } catch (e) { return null; }
+  if (!res.ok) return null;
+  var data = await res.json();
+  if (!data.access_token) return null;
+  var expiry = Date.now() + (Number(data.expires_in || 3600) * 1000);
+  await env.DB.prepare('UPDATE users SET googleAccessToken = ?, googleTokenExpiry = ? WHERE id = ?')
+    .bind(data.access_token, expiry, user.id).run();
+  return data.access_token;
+}
+
+async function insertProperty(env, id, data) {
+  var now = new Date().toISOString();
+  var cols = ['id'].concat(PROPERTY_FIELDS, ['createdAt', 'updatedAt']);
+  var vals = [id].concat(PROPERTY_FIELDS.map(function (f) {
+    return data[f] === undefined ? null : data[f];
+  }), [now, now]);
+  var placeholders = cols.map(function () { return '?'; }).join(', ');
+  var stmt = env.DB.prepare(
+    'INSERT INTO properties (' + cols.join(', ') + ') VALUES (' + placeholders + ')'
+  );
+  await stmt.bind.apply(stmt, vals).run();
+  return now;
+}
+
+async function updateProperty(env, id, data) {
+  var now = new Date().toISOString();
+  var setCols = PROPERTY_FIELDS.concat(['updatedAt']);
+  var setSql = setCols.map(function (c) { return c + ' = ?'; }).join(', ');
+  var vals = PROPERTY_FIELDS.map(function (f) {
+    return data[f] === undefined ? null : data[f];
+  }).concat([now, id]);
+  var stmt = env.DB.prepare(
+    'UPDATE properties SET ' + setSql + ' WHERE id = ?'
+  );
+  await stmt.bind.apply(stmt, vals).run();
+  return now;
+}
+
+async function insertProgressRecord(env, id, data) {
+  var now = new Date().toISOString();
+  var cols = ['id'].concat(PROGRESS_FIELDS, ['createdAt', 'updatedAt']);
+  var vals = [id].concat(PROGRESS_FIELDS.map(function (f) {
+    return data[f] === undefined ? null : data[f];
+  }), [now, now]);
+  var placeholders = cols.map(function () { return '?'; }).join(', ');
+  var stmt = env.DB.prepare(
+    'INSERT INTO progress_records (' + cols.join(', ') + ') VALUES (' + placeholders + ')'
+  );
+  await stmt.bind.apply(stmt, vals).run();
+  return now;
+}
+
+async function updateProgressRecord(env, id, data) {
+  var now = new Date().toISOString();
+  var setCols = PROGRESS_FIELDS.concat(['updatedAt']);
+  var setSql = setCols.map(function (c) { return c + ' = ?'; }).join(', ');
+  var vals = PROGRESS_FIELDS.map(function (f) {
+    return data[f] === undefined ? null : data[f];
+  }).concat([now, id]);
+  var stmt = env.DB.prepare(
+    'UPDATE progress_records SET ' + setSql + ' WHERE id = ?'
+  );
+  await stmt.bind.apply(stmt, vals).run();
+  return now;
+}
+
+async function upsertProgressBankExt(env, id, data) {
+  var now = new Date().toISOString();
+  var cols = ['id'].concat(BANK_EXT_FIELDS, ['updatedAt']);
+  var vals = [id].concat(BANK_EXT_FIELDS.map(function (f) {
+    return data[f] === undefined ? null : data[f];
+  }), [now]);
+  var placeholders = cols.map(function () { return '?'; }).join(', ');
+  var updateSet = BANK_EXT_FIELDS.map(function (c) { return c + ' = excluded.' + c; }).join(', ') + ', updatedAt = excluded.updatedAt';
+  var stmt = env.DB.prepare(
+    'INSERT INTO progress_bank_ext (' + cols.join(', ') + ') VALUES (' + placeholders + ') ' +
+    'ON CONFLICT(id) DO UPDATE SET ' + updateSet
+  );
+  await stmt.bind.apply(stmt, vals).run();
+  return now;
+}
+
+async function nextPropertyNo(env) {
+  var result = await env.DB.prepare('SELECT propertyNo FROM properties2').all();
+  var rows = result.results || [];
+  var max = 0;
+  rows.forEach(function (r) {
+    var n = parseInt(r.propertyNo, 10);
+    if (!isNaN(n) && n > max) max = n;
+  });
+  var next = max + 1;
+  var s = String(next);
+  while (s.length < 5) s = '0' + s;
+  return s;
+}
+
+async function insertProperty2(env, id, data) {
+  var now = new Date().toISOString();
+  var propertyNo = await nextPropertyNo(env);
+  var status = data.status || '販売開始前';
+  var cols = ['id', 'propertyNo', 'status'].concat(PROPERTY2_FIELDS, ['createdAt', 'updatedAt']);
+  var vals = [id, propertyNo, status].concat(PROPERTY2_FIELDS.map(function (f) {
+    return data[f] === undefined ? null : data[f];
+  }), [now, now]);
+  var placeholders = cols.map(function () { return '?'; }).join(', ');
+  var stmt = env.DB.prepare(
+    'INSERT INTO properties2 (' + cols.join(', ') + ') VALUES (' + placeholders + ')'
+  );
+  await stmt.bind.apply(stmt, vals).run();
+  return { now: now, propertyNo: propertyNo };
+}
+
+async function updateProperty2(env, id, data) {
+  var now = new Date().toISOString();
+  var setCols = ['status'].concat(PROPERTY2_FIELDS, ['updatedAt']);
+  var setSql = setCols.map(function (c) { return c + ' = ?'; }).join(', ');
+  var vals = [data.status === undefined ? null : data.status].concat(PROPERTY2_FIELDS.map(function (f) {
+    return data[f] === undefined ? null : data[f];
+  }), [now, id]);
+  var stmt = env.DB.prepare(
+    'UPDATE properties2 SET ' + setSql + ' WHERE id = ?'
+  );
+  await stmt.bind.apply(stmt, vals).run();
+  return now;
+}
+
+async function setProperty2Status(env, id, status) {
+  var now = new Date().toISOString();
+  var stmt = env.DB.prepare('UPDATE properties2 SET status = ?, updatedAt = ? WHERE id = ?');
+  await stmt.bind(status, now, id).run();
+  return now;
+}
+
+/* 販売開始日を過ぎた「販売開始前」の物件を「販売中」へ自動でステータス変更する。
+ * 販売開始日が未入力の物件は対象外（手動変更のまま）。一覧取得のたびに実行する。 */
+async function autoAdvanceProperty2Statuses(env) {
+  var now = new Date().toISOString();
+  var today = now.slice(0, 10); // YYYY-MM-DD
+  var stmt = env.DB.prepare(
+    "UPDATE properties2 SET status = '販売中', updatedAt = ? " +
+    "WHERE status = '販売開始前' AND saleStartDate IS NOT NULL AND saleStartDate != '' AND saleStartDate <= ?"
+  );
+  await stmt.bind(now, today).run();
+}
+
+async function insertDeal(env, id, data) {
+  var now = new Date().toISOString();
+  var cols = ['id', 'property2Id'].concat(DEAL_FIELDS, ['createdAt', 'updatedAt']);
+  var vals = [id, data.property2Id || null].concat(DEAL_FIELDS.map(function (f) {
+    return data[f] === undefined ? null : data[f];
+  }), [now, now]);
+  var placeholders = cols.map(function () { return '?'; }).join(', ');
+  var stmt = env.DB.prepare(
+    'INSERT INTO deals2 (' + cols.join(', ') + ') VALUES (' + placeholders + ')'
+  );
+  await stmt.bind.apply(stmt, vals).run();
+  return now;
+}
+
+async function updateDeal(env, id, data) {
+  var now = new Date().toISOString();
+  var setCols = DEAL_FIELDS.concat(['updatedAt']);
+  var setSql = setCols.map(function (c) { return c + ' = ?'; }).join(', ');
+  var vals = DEAL_FIELDS.map(function (f) {
+    return data[f] === undefined ? null : data[f];
+  }).concat([now, id]);
+  var stmt = env.DB.prepare(
+    'UPDATE deals2 SET ' + setSql + ' WHERE id = ?'
+  );
+  await stmt.bind.apply(stmt, vals).run();
+  return now;
+}
+
+/* PT_DEAL_GROUP_FIELDS（詳細項目）だけを data から拾ってJSON文字列化する。
+ * 未入力のキーは省いて構わない（取得側は欠けたキーを '-' や空欄として扱う）。 */
+function buildPtDataJson(data) {
+  var obj = {};
+  PT_DEAL_GROUP_FIELDS.forEach(function (f) {
+    if (data[f] !== undefined) obj[f] = data[f];
+  });
+  return JSON.stringify(obj);
+}
+
+/* progress_table_deals の1行を、dataJson を展開したフラットなオブジェクトへ変換する。
+ * PT_DEAL_BASE_FIELDS（実列）はそのまま、PT_DEAL_GROUP_FIELDS（dataJson内）は
+ * トップレベルのプロパティとして展開するので、フロント側は列がJSON化されている
+ * ことを意識せず、常にフラットなオブジェクトとして扱える。 */
+function expandPtRow(row) {
+  var out = Object.assign({}, row);
+  var parsed = {};
+  if (row && row.dataJson) {
+    try { parsed = JSON.parse(row.dataJson) || {}; } catch (e) { parsed = {}; }
+  }
+  delete out.dataJson;
+  PT_DEAL_GROUP_FIELDS.forEach(function (f) {
+    out[f] = parsed[f] !== undefined ? parsed[f] : null;
+  });
+  return out;
+}
+
+async function insertPtDeal(env, id, data) {
+  var now = new Date().toISOString();
+  var cols = ['id'].concat(PT_DEAL_BASE_FIELDS, ['dataJson', 'createdAt', 'updatedAt']);
+  var vals = [id].concat(PT_DEAL_BASE_FIELDS.map(function (f) {
+    return data[f] === undefined ? null : data[f];
+  }), [buildPtDataJson(data), now, now]);
+  var placeholders = cols.map(function () { return '?'; }).join(', ');
+  var stmt = env.DB.prepare(
+    'INSERT INTO progress_table_deals (' + cols.join(', ') + ') VALUES (' + placeholders + ')'
+  );
+  await stmt.bind.apply(stmt, vals).run();
+  return now;
+}
+
+async function updatePtDeal(env, id, data) {
+  var now = new Date().toISOString();
+  var setCols = PT_DEAL_BASE_FIELDS.concat(['dataJson', 'updatedAt']);
+  var setSql = setCols.map(function (c) { return c + ' = ?'; }).join(', ');
+  var vals = PT_DEAL_BASE_FIELDS.map(function (f) {
+    return data[f] === undefined ? null : data[f];
+  }).concat([buildPtDataJson(data), now, id]);
+  var stmt = env.DB.prepare(
+    'UPDATE progress_table_deals SET ' + setSql + ' WHERE id = ?'
+  );
+  await stmt.bind.apply(stmt, vals).run();
+  return now;
+}
+
+async function insertVacancy(env, id, data) {
+  var now = new Date().toISOString();
+  var cols = ['id'].concat(VACANCY_FIELDS, ['createdAt', 'updatedAt']);
+  var vals = [id].concat(VACANCY_FIELDS.map(function (f) {
+    return data[f] === undefined ? null : data[f];
+  }), [now, now]);
+  var placeholders = cols.map(function () { return '?'; }).join(', ');
+  var stmt = env.DB.prepare(
+    'INSERT INTO vacancy_listings (' + cols.join(', ') + ') VALUES (' + placeholders + ')'
+  );
+  await stmt.bind.apply(stmt, vals).run();
+  return now;
+}
+
+async function updateVacancy(env, id, data) {
+  var now = new Date().toISOString();
+  var setCols = VACANCY_FIELDS.concat(['updatedAt']);
+  var setSql = setCols.map(function (c) { return c + ' = ?'; }).join(', ');
+  var vals = VACANCY_FIELDS.map(function (f) {
+    return data[f] === undefined ? null : data[f];
+  }).concat([now, id]);
+  var stmt = env.DB.prepare(
+    'UPDATE vacancy_listings SET ' + setSql + ' WHERE id = ?'
+  );
+  await stmt.bind.apply(stmt, vals).run();
+  return now;
+}
+
+async function nextCustomerNo(env) {
+  var result = await env.DB.prepare('SELECT customerNo FROM customers').all();
+  var rows = result.results || [];
+  var max = 0;
+  rows.forEach(function (r) {
+    var n = parseInt(r.customerNo, 10);
+    if (!isNaN(n) && n > max) max = n;
+  });
+  var next = max + 1;
+  var s = String(next);
+  while (s.length < 5) s = '0' + s;
+  return s;
+}
+
+function safeJsonArray(v) {
+  if (!v) return '[]';
+  try {
+    var parsed = typeof v === 'string' ? JSON.parse(v) : v;
+    return JSON.stringify(Array.isArray(parsed) ? parsed : []);
+  } catch (e) {
+    return '[]';
+  }
+}
+
+function parseCustomerRow(r) {
+  try { r.propertyLoans = r.propertyLoans ? JSON.parse(r.propertyLoans) : []; } catch (e) { r.propertyLoans = []; }
+  try { r.otherLoans = r.otherLoans ? JSON.parse(r.otherLoans) : []; } catch (e) { r.otherLoans = []; }
+  return r;
+}
+
+async function insertCustomer(env, id, data) {
+  var now = new Date().toISOString();
+  var customerNo = await nextCustomerNo(env);
+  var cols = ['id', 'customerNo', 'name'].concat(CUSTOMER_FIELDS, ['propertyLoans', 'otherLoans', 'createdAt', 'updatedAt']);
+  var vals = [id, customerNo, data.name || null].concat(CUSTOMER_FIELDS.map(function (f) {
+    return data[f] === undefined ? null : data[f];
+  }), [safeJsonArray(data.propertyLoans), safeJsonArray(data.otherLoans), now, now]);
+  var placeholders = cols.map(function () { return '?'; }).join(', ');
+  var stmt = env.DB.prepare(
+    'INSERT INTO customers (' + cols.join(', ') + ') VALUES (' + placeholders + ')'
+  );
+  await stmt.bind.apply(stmt, vals).run();
+  return { now: now, customerNo: customerNo };
+}
+
+async function updateCustomer(env, id, data) {
+  var now = new Date().toISOString();
+  var setCols = ['name'].concat(CUSTOMER_FIELDS, ['propertyLoans', 'otherLoans', 'updatedAt']);
+  var setSql = setCols.map(function (c) { return c + ' = ?'; }).join(', ');
+  var vals = [data.name === undefined ? null : data.name].concat(CUSTOMER_FIELDS.map(function (f) {
+    return data[f] === undefined ? null : data[f];
+  }), [safeJsonArray(data.propertyLoans), safeJsonArray(data.otherLoans), now, id]);
+  var stmt = env.DB.prepare(
+    'UPDATE customers SET ' + setSql + ' WHERE id = ?'
+  );
+  await stmt.bind.apply(stmt, vals).run();
+  return now;
+}
+
+/* ---- ポータル内の予定（複数人参加OK）----
+ * 作成者本人がGoogleカレンダーと連携済み（かつ書き込み権限に同意済み）の場合は、
+ * 作成者本人の実際のGoogleカレンダーにも同じ予定を反映する。他の参加者には、
+ * 本人たちがこのポータルと連携しているかに関わらず、Google側の仕組みで
+ * 参加者のメールアドレス宛にカレンダー招待が送られる。
+ * 連携していない、または書き込み権限が無い場合はポータル内のみに保存される。 */
+
+function parsePortalEventRow(r) {
+  var participants;
+  try { participants = JSON.parse(r.participantsJson || '[]'); } catch (e) { participants = []; }
+  if (!Array.isArray(participants)) participants = [];
+  var out = {};
+  for (var k in r) { out[k] = r[k]; }
+  out.participants = participants;
+  out.allDay = !!r.allDay;
+  out.isPrivate = !!r.isPrivate;
+  out.googleSynced = !!r.googleEventId;
+  return out;
+}
+
+async function lookupUserEmails(env, ids) {
+  var uniqueIds = ids.filter(Boolean).filter(function (v, i, arr) { return arr.indexOf(v) === i; });
+  if (!uniqueIds.length) return [];
+  var placeholders = uniqueIds.map(function () { return '?'; }).join(', ');
+  var stmt = env.DB.prepare(
+    "SELECT email FROM users WHERE id IN (" + placeholders + ") AND email IS NOT NULL AND email != ''"
+  );
+  var result = await stmt.bind.apply(stmt, uniqueIds).all();
+  return (result.results || []).map(function (r) { return r.email; }).filter(Boolean);
+}
+
+/* 開始/終了時刻が無い場合のフォールバック：終了時刻未入力なら開始時刻の1時間後にする。 */
+function addOneHourHHMM(hhmm) {
+  var parts = String(hhmm || '00:00').split(':');
+  var h = parseInt(parts[0], 10);
+  if (isNaN(h)) h = 0;
+  var m = parts[1] || '00';
+  h = (h + 1) % 24;
+  return (h < 10 ? '0' + h : String(h)) + ':' + m;
+}
+
+function portalEventToGoogleBody(ev, attendeeEmails) {
+  var body = {
+    summary: ev.title || '（無題の予定）',
+    location: ev.location || undefined,
+    description: ev.memo || undefined
+  };
+  if (ev.allDay) {
+    var endDateObj = new Date(ev.eventDate + 'T00:00:00Z');
+    endDateObj.setUTCDate(endDateObj.getUTCDate() + 1);
+    body.start = { date: ev.eventDate };
+    body.end = { date: endDateObj.toISOString().slice(0, 10) };
+  } else {
+    var startTime = ev.startTime || '00:00';
+    var endTime = ev.endTime || addOneHourHHMM(startTime);
+    body.start = { dateTime: ev.eventDate + 'T' + startTime + ':00', timeZone: 'Asia/Tokyo' };
+    body.end = { dateTime: ev.eventDate + 'T' + endTime + ':00', timeZone: 'Asia/Tokyo' };
+  }
+  if (attendeeEmails && attendeeEmails.length) {
+    body.attendees = attendeeEmails.map(function (email) { return { email: email }; });
+  }
+  return body;
+}
+
+/* action: 'create' | 'update' | 'delete'。
+ * 作成者が未連携、または書き込み権限が無い（旧スコープのまま再連携していない等）
+ * 場合は { synced: false } を返すのみで、呼び出し側はポータル内保存だけを継続する。 */
+async function syncPortalEventToGoogle(env, action, eventRow, attendeeEmails) {
+  var creator = await env.DB.prepare(
+    'SELECT id, googleAccessToken, googleRefreshToken, googleTokenExpiry FROM users WHERE id = ?'
+  ).bind(eventRow.creatorId).first();
+  if (!creator || !creator.googleRefreshToken) return { synced: false, googleEventId: null };
+  var accessToken = await getValidGoogleAccessToken(env, creator);
+  if (!accessToken) return { synced: false, googleEventId: null };
+
+  if (action === 'delete') {
+    if (!eventRow.googleEventId) return { synced: true, googleEventId: null };
+    try {
+      await fetch(
+        'https://www.googleapis.com/calendar/v3/calendars/primary/events/' + encodeURIComponent(eventRow.googleEventId) + '?sendUpdates=all',
+        { method: 'DELETE', headers: { Authorization: 'Bearer ' + accessToken } }
+      );
+    } catch (e) { /* ベストエフォート：失敗してもポータル側の削除は続行する */ }
+    return { synced: true, googleEventId: null };
+  }
+
+  var body = portalEventToGoogleBody(eventRow, attendeeEmails);
+  var url = 'https://www.googleapis.com/calendar/v3/calendars/primary/events';
+  var method = 'POST';
+  if (action === 'update' && eventRow.googleEventId) {
+    url += '/' + encodeURIComponent(eventRow.googleEventId);
+    method = 'PUT';
+  }
+  url += '?sendUpdates=all';
+  var res;
+  try {
+    res = await fetch(url, {
+      method: method,
+      headers: { Authorization: 'Bearer ' + accessToken, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+  } catch (e) {
+    return { synced: false, googleEventId: eventRow.googleEventId || null };
+  }
+  if (!res.ok) {
+    /* 書き込み権限不足（旧スコープのまま再連携していない）など。
+     * ポータル内の予定はそのまま保持し、次回保存時に再度同期を試みる。 */
+    return { synced: false, googleEventId: eventRow.googleEventId || null };
+  }
+  var data = await res.json();
+  return { synced: true, googleEventId: data.id || null };
+}
+
+/* ---- 期間指定・繰り返し登録：1回の作成操作から複数日分の予定（同じ内容）を
+ * まとめて作る。カレンダー表示側は1日1件のイベントをそのまま描く仕組みを
+ * そのまま使うため、ここでは日付を展開して複数行をINSERTするだけにする
+ * （Googleカレンダー同期や非公開判定などの既存ロジックを変更せずに済む）。
+ * repeatMode: 'none'（単発・従来通り）／'range'（期間内すべての日）／
+ * 'weekly'（期間内の指定した曜日のみ）／'monthly'（開始日と同じ「日」で毎月）。
+ * 終了条件（repeatEndMode）は3通りから選べる：
+ *   'date'  … 終了日を直接指定（従来通り、repeatEndDate）
+ *   'count' … 回数を指定（repeatCount：生成する予定の件数そのもの）
+ *   'month' … 終了月を指定（repeatEndMonth="YYYY-MM"：その月の末日まで）
+ * 件数の上限は、以前は1リクエストあたりのサブリクエスト数（Googleカレンダー
+ * 同期のfetch等）を超えないよう40件までに制限していたが、作成処理をバッチ化
+ * （INSERTとgoogleEventIdの反映をそれぞれ1回のバッチにまとめる）したことで
+ * 大幅に緩和できるようになったため、誤操作（終了日の入力ミス等）による
+ * 無制限増殖だけを防ぐ安全上の上限として、十分大きな値に引き上げている。 */
+var PORTAL_EVENT_SERIES_MAX_COUNT = 500;
+
+function pad2Srv(n) { return n < 10 ? '0' + n : String(n); }
+function ymdToUTCDate(ymd) {
+  var parts = String(ymd || '').split('-').map(function (x) { return parseInt(x, 10); });
+  return new Date(Date.UTC(parts[0] || 1970, (parts[1] || 1) - 1, parts[2] || 1));
+}
+function utcDateToYmd(d) {
+  return d.getUTCFullYear() + '-' + pad2Srv(d.getUTCMonth() + 1) + '-' + pad2Srv(d.getUTCDate());
+}
+/* "YYYY-MM" を、その年月の末日の "YYYY-MM-DD" に変換する（「◯月まで」指定用）。 */
+function monthEndYmd(yyyymm) {
+  var parts = String(yyyymm || '').split('-').map(function (x) { return parseInt(x, 10); });
+  var y = parts[0], m = parts[1];
+  if (!y || !m || m < 1 || m > 12) return null;
+  var lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return y + '-' + pad2Srv(m) + '-' + pad2Srv(lastDay);
+}
+
+function expandPortalEventDates(data) {
+  var startYmd = data.eventDate;
+  var mode = (data.repeatMode === 'range' || data.repeatMode === 'weekly' || data.repeatMode === 'monthly') ? data.repeatMode : 'none';
+  if (mode === 'none') {
+    return { dates: [startYmd], error: null };
+  }
+
+  var endMode = (data.repeatEndMode === 'count' || data.repeatEndMode === 'month') ? data.repeatEndMode : 'date';
+  var repeatCount = null;
+  var endYmd = null;
+  if (endMode === 'count') {
+    repeatCount = parseInt(data.repeatCount, 10);
+    if (!repeatCount || repeatCount < 1) return { dates: [startYmd], error: null };
+  } else if (endMode === 'month') {
+    endYmd = monthEndYmd(data.repeatEndMonth);
+    if (!endYmd || endYmd < startYmd) return { dates: [startYmd], error: null };
+  } else {
+    endYmd = data.repeatEndDate;
+    if (!endYmd || endYmd <= startYmd) return { dates: [startYmd], error: null };
+  }
+
+  var start = ymdToUTCDate(startYmd);
+
+  if (mode === 'monthly') {
+    /* 毎月（開始日と同じ「日」で繰り返す）。例えば31日始まりの場合、その「日」が
+     * 存在しない月（2月など）はその月だけスキップする（28日などに繰り下げると、
+     * 翌月分と重複した印象になりやすいため）。 */
+    var originalDay = start.getUTCDate();
+    var baseY = start.getUTCFullYear();
+    var baseM = start.getUTCMonth();
+    var monthlyDates = [];
+    /* 回数指定（終了日が無い）の場合も、万一に備えて十分長い期間（40年＝480か月）を
+     * 展開の上限にしておく（通常は件数が揃った時点でループを抜ける）。 */
+    var maxMonthOffset = 480;
+    for (var monthOffset = 0; monthOffset <= maxMonthOffset; monthOffset++) {
+      var targetTotalMonth = baseM + monthOffset;
+      var targetY = baseY + Math.floor(targetTotalMonth / 12);
+      var targetM = targetTotalMonth % 12;
+      var daysInTargetMonth = new Date(Date.UTC(targetY, targetM + 1, 0)).getUTCDate();
+      if (originalDay > daysInTargetMonth) continue; // その月はその「日」が存在しないためスキップ
+      var candidate = new Date(Date.UTC(targetY, targetM, originalDay));
+      var candidateYmd = utcDateToYmd(candidate);
+      if (endYmd && candidateYmd > endYmd) break;
+      monthlyDates.push(candidateYmd);
+      if (monthlyDates.length > PORTAL_EVENT_SERIES_MAX_COUNT) {
+        return { dates: null, error: 'too_many_occurrences' };
+      }
+      if (endMode === 'count' && monthlyDates.length >= repeatCount) break;
+    }
+    if (!monthlyDates.length) monthlyDates.push(startYmd);
+    return { dates: monthlyDates, error: null };
+  }
+
+  var weekdays = Array.isArray(data.repeatWeekdays) ? data.repeatWeekdays.filter(function (w) { return w >= 0 && w <= 6; }) : [];
+  if (mode === 'weekly' && !weekdays.length) weekdays = [start.getUTCDay()];
+
+  var dates = [];
+  var cursor = new Date(start.getTime());
+  /* 回数指定（終了日が無い）の場合も、万一に備えて十分長い期間（10年）を
+   * 日付展開の上限にしておく（通常は件数が揃った時点でループを抜ける）。 */
+  var hardStop = endYmd ? ymdToUTCDate(endYmd) : new Date(start.getTime() + 10 * 365 * 86400000);
+
+  while (cursor.getTime() <= hardStop.getTime()) {
+    if (mode === 'range' || weekdays.indexOf(cursor.getUTCDay()) !== -1) {
+      dates.push(utcDateToYmd(cursor));
+      if (dates.length > PORTAL_EVENT_SERIES_MAX_COUNT) {
+        return { dates: null, error: 'too_many_occurrences' };
+      }
+      if (endMode === 'count' && dates.length >= repeatCount) break;
+    }
+    cursor = new Date(cursor.getTime() + 86400000);
+  }
+  if (!dates.length) dates.push(startYmd);
+  return { dates: dates, error: null };
+}
+
+async function updatePortalEvent(env, id, data, creatorId) {
+  var now = new Date().toISOString();
+  var participantIds = Array.isArray(data.participantIds) ? data.participantIds.filter(Boolean) : [];
+  if (creatorId && participantIds.indexOf(creatorId) === -1) participantIds.push(creatorId);
+  var uniqueIds = participantIds.filter(function (v, i, arr) { return arr.indexOf(v) === i; });
+  var namesById = await lookupUserNames(env, uniqueIds);
+  var participants = uniqueIds.map(function (pid) { return { id: pid, name: namesById[pid] || '' }; });
+  var setCols = ['title', 'eventDate', 'startTime', 'endTime', 'allDay', 'location', 'memo', 'isPrivate', 'tag', 'participantsJson', 'updatedAt'];
+  var setSql = setCols.map(function (c) { return c + ' = ?'; }).join(', ');
+  var vals = [
+    data.title || '', data.eventDate || '', data.allDay ? null : (data.startTime || null), data.allDay ? null : (data.endTime || null),
+    data.allDay ? 1 : 0, data.location || '', data.memo || '', data.isPrivate ? 1 : 0, data.tag || null, JSON.stringify(participants), now, id
+  ];
+  var stmt = env.DB.prepare('UPDATE portal_events SET ' + setSql + ' WHERE id = ?');
+  await stmt.bind.apply(stmt, vals).run();
+  return now;
+}
+
+/* ---- 社内ワークフロー（申請・承認） ---- */
+
+async function nextRequestNo(env) {
+  var result = await env.DB.prepare('SELECT requestNo FROM workflow_requests').all();
+  var rows = result.results || [];
+  var max = 0;
+  rows.forEach(function (r) {
+    var n = parseInt(r.requestNo, 10);
+    if (!isNaN(n) && n > max) max = n;
+  });
+  var next = max + 1;
+  var s = String(next);
+  while (s.length < 5) s = '0' + s;
+  return s;
+}
+
+async function isAdminUser(env, authedUserId) {
+  var row = await env.DB.prepare('SELECT role FROM users WHERE id = ?').bind(authedUserId).first();
+  return !!(row && row.role === '管理者');
+}
+
+async function lookupUserNames(env, ids) {
+  var uniqueIds = ids.filter(Boolean).filter(function (v, i, arr) { return arr.indexOf(v) === i; });
+  if (!uniqueIds.length) return {};
+  var placeholders = uniqueIds.map(function () { return '?'; }).join(', ');
+  var stmt = env.DB.prepare('SELECT id, name FROM users WHERE id IN (' + placeholders + ')');
+  var result = await stmt.bind.apply(stmt, uniqueIds).all();
+  var map = {};
+  (result.results || []).forEach(function (r) { map[r.id] = r.name; });
+  return map;
+}
+
+function parseWorkflowRequestRow(r) {
+  var approver2;
+  try { approver2 = JSON.parse(r.approver2Json || '[]'); } catch (e) { approver2 = []; }
+  if (!Array.isArray(approver2)) approver2 = [];
+  var fileNames;
+  try { fileNames = JSON.parse(r.fileNames || '[]'); } catch (e) { fileNames = []; }
+  if (!Array.isArray(fileNames)) fileNames = [];
+  /* confirmers：最終承認者のあとに共有だけしたい人を複数人追加できる「確認」欄。
+   * 承認フロー（currentStep／status）には一切関与しない、閲覧専用の宛先。 */
+  var confirmers;
+  try { confirmers = JSON.parse(r.confirmerJson || '[]'); } catch (e) { confirmers = []; }
+  if (!Array.isArray(confirmers)) confirmers = [];
+  /* 送信一覧・受信一覧それぞれで「削除」（自分の画面からだけ非表示）した
+   * ユーザーIDの一覧。画面側はこの配列に自分のIDが含まれていれば、該当する
+   * 一覧からその申請を除外して表示する。 */
+  var hiddenFromSenderIds;
+  try { hiddenFromSenderIds = JSON.parse(r.hiddenFromSenderJson || '[]'); } catch (e) { hiddenFromSenderIds = []; }
+  if (!Array.isArray(hiddenFromSenderIds)) hiddenFromSenderIds = [];
+  var hiddenFromReceiverIds;
+  try { hiddenFromReceiverIds = JSON.parse(r.hiddenFromReceiverJson || '[]'); } catch (e) { hiddenFromReceiverIds = []; }
+  if (!Array.isArray(hiddenFromReceiverIds)) hiddenFromReceiverIds = [];
+  var out = {};
+  for (var k in r) { out[k] = r[k]; }
+  out.approver2 = approver2;
+  out.fileNames = fileNames;
+  out.confirmers = confirmers;
+  out.hiddenFromSenderIds = hiddenFromSenderIds;
+  out.hiddenFromReceiverIds = hiddenFromReceiverIds;
+  return out;
+}
+
+/* 申請の下書き：WF_DYNAMIC_FORMSの入力内容を、経路を決める前の段階で
+ * 保存しておける機能。自分の下書きのみ一覧取得・更新・削除できる。 */
+function parseWorkflowDraftRow(r) {
+  var fieldValues;
+  try { fieldValues = JSON.parse(r.fieldValuesJson || '{}'); } catch (e) { fieldValues = {}; }
+  if (!fieldValues || typeof fieldValues !== 'object' || Array.isArray(fieldValues)) fieldValues = {};
+  var fileValues;
+  try { fileValues = JSON.parse(r.fileValuesJson || '{}'); } catch (e) { fileValues = {}; }
+  if (!fileValues || typeof fileValues !== 'object' || Array.isArray(fileValues)) fileValues = {};
+  var out = {};
+  for (var k in r) { out[k] = r[k]; }
+  out.fieldValues = fieldValues;
+  out.fileValues = fileValues;
+  return out;
+}
+
+/* ---- タスク管理：自分で作成し、他の人にも割り当てられるタスク。
+ * 完了ボタンを押すまでタスク欄に表示され続ける（削除はしない。status を
+ * '完了' に更新するのみ）。 */
+function parseTaskRow(r) {
+  var assignees;
+  try { assignees = JSON.parse(r.assigneeJson || '[]'); } catch (e) { assignees = []; }
+  if (!Array.isArray(assignees)) assignees = [];
+  var fileNames;
+  try { fileNames = JSON.parse(r.fileNames || '[]'); } catch (e) { fileNames = []; }
+  if (!Array.isArray(fileNames)) fileNames = [];
+  var out = {};
+  for (var k in r) { out[k] = r[k]; }
+  out.assignees = assignees;
+  out.fileNames = fileNames;
+  return out;
+}
+
+/* タスクの操作履歴（作成・ステータス変更・内容編集）を1行追加する。
+ * 失敗しても本来の操作（作成・編集・ステータス変更）自体は止めない
+ * （ベストエフォート：履歴はあくまで補助的な記録のため）。 */
+async function insertTaskHistory(env, taskId, actorId, actorName, action, detail) {
+  try {
+    await env.DB.prepare(
+      'INSERT INTO task_history (id, taskId, actorId, actorName, action, detail, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    ).bind(crypto.randomUUID(), taskId, actorId || null, actorName || '', action, detail, new Date().toISOString()).run();
+  } catch (e) { /* 履歴記録の失敗は無視する */ }
+}
+
+async function insertWorkflowRequest(env, id, data, applicantId) {
+  var now = new Date().toISOString();
+  var requestNo = await nextRequestNo(env);
+  var approver2Ids = Array.isArray(data.approver2Ids) ? data.approver2Ids.filter(Boolean) : [];
+  var confirmerIds = Array.isArray(data.confirmerIds) ? data.confirmerIds.filter(Boolean) : [];
+  var namesById = await lookupUserNames(env, [applicantId, data.approver1Id, data.finalApproverId].concat(approver2Ids).concat(confirmerIds));
+
+  var approver2 = approver2Ids.map(function (aid) {
+    return { id: aid, name: namesById[aid] || '', status: '承認待ち', at: null };
+  });
+  /* confirmers：承認フローには関与しない、最終承認後も含めて共有だけしたい人。 */
+  var confirmers = confirmerIds.map(function (cid) {
+    return { id: cid, name: namesById[cid] || '' };
+  });
+
+  /* 承認者1は任意。未選択の場合は、承認者2がいればそちらへ、いなければ
+   * 最終承認へ直接進む（＝承認1のステップを丸ごとスキップする）。 */
+  var insertCurrentStep = data.approver1Id ? 'approver1' : (approver2.length ? 'approver2' : 'final');
+  var insertApprover1Status = data.approver1Id ? '承認待ち' : null;
+
+  var cols = [
+    'id', 'requestNo', 'workflowType', 'title', 'content', 'fileNames',
+    'applicantId', 'applicantName',
+    'approver1Id', 'approver1Name', 'approver1Status', 'approver1At',
+    'approver2Json',
+    'finalApproverId', 'finalApproverName', 'finalApproverStatus', 'finalApproverAt',
+    'confirmerJson',
+    'currentStep', 'status', 'createdAt', 'updatedAt'
+  ];
+  var vals = [
+    id, requestNo, data.workflowType || '', data.title || '', data.content || '',
+    JSON.stringify(Array.isArray(data.fileNames) ? data.fileNames : []),
+    applicantId, namesById[applicantId] || '',
+    data.approver1Id || null, namesById[data.approver1Id] || '', insertApprover1Status, null,
+    JSON.stringify(approver2),
+    data.finalApproverId || null, namesById[data.finalApproverId] || '', '承認待ち', null,
+    JSON.stringify(confirmers),
+    insertCurrentStep, '審査中', now, now
+  ];
+  var placeholders = cols.map(function () { return '?'; }).join(', ');
+  var stmt = env.DB.prepare(
+    'INSERT INTO workflow_requests (' + cols.join(', ') + ') VALUES (' + placeholders + ')'
+  );
+  await stmt.bind.apply(stmt, vals).run();
+  /* 新規申請が届いた最初の相手（承認者1／それが無ければ承認者2の全員／
+   * どちらも無ければ最終承認者）を、承認依頼メール通知の宛先として返す。 */
+  var initialRecipientIds = data.approver1Id ? [data.approver1Id]
+    : (approver2.length ? approver2Ids : (data.finalApproverId ? [data.finalApproverId] : []));
+  return {
+    now: now, requestNo: requestNo,
+    initialRecipientIds: initialRecipientIds,
+    applicantName: namesById[applicantId] || ''
+  };
+}
+
+/* 承認依頼メール通知：Resend（https://resend.com）のAPIを使って送信する。
+ * env.RESEND_API_KEY（シークレット）・env.RESEND_FROM_EMAIL（Resendで検証済みの
+ * 送信ドメインの送信元アドレス）のどちらかが未設定の場合は、何もせず静かに
+ * 終了する（未設定の間も申請自体は従来どおり問題なく動作させるため）。
+ * 送信に失敗しても申請の作成自体は既に完了しているため、ここでの失敗は
+ * 握りつぶして申請処理に影響させない。 */
+async function sendApprovalRequestEmails(env, recipientUserIds, requestInfo) {
+  if (!env.RESEND_API_KEY || !env.RESEND_FROM_EMAIL) return;
+  var ids = (recipientUserIds || []).filter(Boolean);
+  if (!ids.length) return;
+  var placeholders = ids.map(function () { return '?'; }).join(', ');
+  var stmt = env.DB.prepare('SELECT id, name, notifyEmail FROM users WHERE id IN (' + placeholders + ')');
+  var result;
+  try {
+    result = await stmt.bind.apply(stmt, ids).all();
+  } catch (e) {
+    return;
+  }
+  var rows = (result.results || []).filter(function (r) { return r.notifyEmail; });
+  if (!rows.length) return;
+  var subject = '【社内ポータル】承認依頼：' + (requestInfo.title || requestInfo.workflowType || '新規申請');
+  var bodyText =
+    (requestInfo.applicantName || '申請者') + ' さんから承認依頼が届いています。\n\n' +
+    '種別：' + (requestInfo.workflowType || '-') + '\n' +
+    '件名：' + (requestInfo.title || '-') + '\n\n' +
+    '社内ポータルの「申請一覧」からご確認のうえ、承認・確認をお願いします。\n' +
+    (requestInfo.portalUrl || '');
+  await Promise.all(rows.map(function (u) {
+    return fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        'Authorization': 'Bearer ' + env.RESEND_API_KEY,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        from: env.RESEND_FROM_EMAIL,
+        to: u.notifyEmail,
+        subject: subject,
+        text: bodyText
+      })
+    }).catch(function (e) { /* 通知メールの送信失敗は申請処理自体に影響させない */ });
+  }));
+}
+
+/* プッシュ通知（Web Push）の送信。env.VAPID_PUBLIC_KEY／env.VAPID_PRIVATE_KEY の
+ * どちらかが未設定の場合は、メール通知と同様に何もせず静かに終了する
+ * （未設定の間も本来の操作には影響させないため）。
+ * 端末側で購読が無効になっている場合（410 Gone・404 Not Found）は、
+ * push_subscriptions から該当の購読を削除し、以後の無駄な送信を防ぐ。 */
+async function sendPushToUsers(env, userIds, payload) {
+  if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY) return;
+  var ids = (userIds || []).filter(Boolean);
+  if (!ids.length) return;
+  var placeholders = ids.map(function () { return '?'; }).join(', ');
+  var stmt = env.DB.prepare('SELECT * FROM push_subscriptions WHERE userId IN (' + placeholders + ')');
+  var result;
+  try {
+    result = await stmt.bind.apply(stmt, ids).all();
+  } catch (e) {
+    return;
+  }
+  var rows = result.results || [];
+  if (!rows.length) return;
+  try {
+    webpush.setVapidDetails(env.VAPID_SUBJECT || 'mailto:info@8familiar.com', env.VAPID_PUBLIC_KEY, env.VAPID_PRIVATE_KEY);
+  } catch (e) {
+    return;
+  }
+  var body = JSON.stringify(payload || {});
+  await Promise.all(rows.map(function (sub) {
+    var pushSubscription = {
+      endpoint: sub.endpoint,
+      keys: { p256dh: sub.p256dh, auth: sub.auth }
+    };
+    return webpush.sendNotification(pushSubscription, body).catch(function (err) {
+      if (err && (err.statusCode === 410 || err.statusCode === 404)) {
+        return env.DB.prepare('DELETE FROM push_subscriptions WHERE id = ?').bind(sub.id).run().catch(function () {});
+      }
+      /* その他の一時的なエラー（通信エラー等）は無視し、通知処理全体を止めない */
+    });
+  }));
+}
+
+/* 汎用のメール通知送信（Resend）。sendApprovalRequestEmailsと同じ仕組みだが、
+ * 件名・本文を呼び出し側で自由に指定できるようにしたもの（ワークフロー決済済み・
+ * タスク完了など、承認依頼以外のメール通知にも使う）。 */
+async function sendNotificationEmails(env, recipientUserIds, subject, bodyText) {
+  if (!env.RESEND_API_KEY || !env.RESEND_FROM_EMAIL) return;
+  var ids = (recipientUserIds || []).filter(Boolean);
+  if (!ids.length) return;
+  var placeholders = ids.map(function () { return '?'; }).join(', ');
+  var stmt = env.DB.prepare('SELECT id, name, notifyEmail FROM users WHERE id IN (' + placeholders + ')');
+  var result;
+  try {
+    result = await stmt.bind.apply(stmt, ids).all();
+  } catch (e) {
+    return;
+  }
+  var rows = (result.results || []).filter(function (r) { return r.notifyEmail; });
+  if (!rows.length) return;
+  await Promise.all(rows.map(function (u) {
+    return fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        'Authorization': 'Bearer ' + env.RESEND_API_KEY,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        from: env.RESEND_FROM_EMAIL,
+        to: u.notifyEmail,
+        subject: subject,
+        text: bodyText
+      })
+    }).catch(function (e) { /* 通知メールの送信失敗は本来の処理に影響させない */ });
+  }));
+}
+
+/* ---- 「新着お知らせ」（ユーザーチップのベルアイコン）----
+ * 以下4種類のイベントが起きた対象者ごとに1行ずつ notifications テーブルへ保存する。
+ * push通知・メール通知とは別に、アプリを開いている間はこの一覧からも確認できる
+ * ようにするための、閲覧専用の記録（承認フロー自体には一切関与しない）。
+ *   approval_pending : 自分の番でワークフローの承認待ちになったとき
+ *   workflow_done    : 自分が申請したワークフローが最終決済されたとき（確認者の未完了は問わない）
+ *   task_assigned    : 自分にタスクが割り当てられたとき
+ *   task_completed   : 自分が依頼したタスクが完了にされたとき
+ * 1人分の作成に失敗しても他の人への作成やメール・プッシュ通知自体には影響させない。 */
+async function createNotifications(env, userIds, type, title, body, url) {
+  var ids = (userIds || []).filter(Boolean);
+  if (!ids.length) return;
+  var now = new Date().toISOString();
+  await Promise.all(ids.map(function (uid) {
+    return env.DB.prepare(
+      'INSERT INTO notifications (id, userId, type, title, body, url, isRead, createdAt) VALUES (?, ?, ?, ?, ?, ?, 0, ?)'
+    ).bind(crypto.randomUUID(), uid, type, title, body || '', url || '', now).run()
+      .catch(function (e) { /* お知らせの記録失敗は本来の処理に影響させない */ });
+  }));
+}
+
+async function withdrawWorkflowRequest(env, id, userId) {
+  /* 申請者本人が、申請後の間違いなどで自分の稟議を取下げられるようにする。
+   * 審査中（承認待ち・決裁待ち）のものに限り、申請者本人のみ取下げ可能。 */
+  var row = await env.DB.prepare('SELECT * FROM workflow_requests WHERE id = ?').bind(id).first();
+  if (!row) return { error: 'not_found' };
+  if (row.applicantId !== userId) return { error: 'forbidden' };
+  if (row.status !== '審査中') return { error: 'already_closed' };
+  var now = new Date().toISOString();
+  await env.DB.prepare(
+    'UPDATE workflow_requests SET status = ?, currentStep = ?, updatedAt = ? WHERE id = ?'
+  ).bind('取下げ', 'withdrawn', now, id).run();
+  return { ok: true };
+}
+
+async function actOnWorkflowRequest(env, id, userId, step, decision, reason) {
+  var row = await env.DB.prepare('SELECT * FROM workflow_requests WHERE id = ?').bind(id).first();
+  if (!row) return { error: 'not_found' };
+  if (row.status !== '審査中') return { error: 'already_closed' };
+  var now = new Date().toISOString();
+
+  if (step === 'approver1') {
+    if (row.currentStep !== 'approver1') return { error: 'wrong_step' };
+    if (row.approver1Id !== userId) return { error: 'not_your_turn' };
+    var approver2ForStep1 = [];
+    try { approver2ForStep1 = JSON.parse(row.approver2Json || '[]'); } catch (e) { approver2ForStep1 = []; }
+    if (!Array.isArray(approver2ForStep1)) approver2ForStep1 = [];
+    if (decision === 'reject') {
+      await env.DB.prepare(
+        'UPDATE workflow_requests SET approver1Status = ?, approver1At = ?, status = ?, currentStep = ?, updatedAt = ? WHERE id = ?'
+      ).bind('却下', now, '却下', 'rejected', now, id).run();
+    } else if (decision === 'return') {
+      await env.DB.prepare(
+        'UPDATE workflow_requests SET approver1Status = ?, approver1At = ?, status = ?, currentStep = ?, returnReason = ?, updatedAt = ? WHERE id = ?'
+      ).bind('差し戻し', now, '差し戻し', 'returned', reason || null, now, id).run();
+    } else {
+      var nextStep1 = approver2ForStep1.length ? 'approver2' : 'final';
+      await env.DB.prepare(
+        'UPDATE workflow_requests SET approver1Status = ?, approver1At = ?, currentStep = ?, updatedAt = ? WHERE id = ?'
+      ).bind('承認済', now, nextStep1, now, id).run();
+      var nextRecipientIds1 = nextStep1 === 'approver2'
+        ? approver2ForStep1.map(function (x) { return x.id; }).filter(Boolean)
+        : (row.finalApproverId ? [row.finalApproverId] : []);
+      if (nextRecipientIds1.length) {
+        return { ok: true, nextRecipientIds: nextRecipientIds1, requestInfo: { title: row.title, workflowType: row.workflowType, applicantName: row.applicantName } };
+      }
+    }
+    return { ok: true };
+  }
+
+  if (step === 'approver2') {
+    if (row.currentStep !== 'approver2') return { error: 'wrong_step' };
+    var list = [];
+    try { list = JSON.parse(row.approver2Json || '[]'); } catch (e) { list = []; }
+    if (!Array.isArray(list)) list = [];
+    var idx = -1;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].id === userId && list[i].status === '承認待ち') { idx = i; break; }
+    }
+    if (idx === -1) return { error: 'not_your_turn' };
+    if (decision === 'reject') {
+      list[idx].status = '却下';
+      list[idx].at = now;
+      await env.DB.prepare(
+        'UPDATE workflow_requests SET approver2Json = ?, status = ?, currentStep = ?, updatedAt = ? WHERE id = ?'
+      ).bind(JSON.stringify(list), '却下', 'rejected', now, id).run();
+    } else if (decision === 'return') {
+      list[idx].status = '差し戻し';
+      list[idx].at = now;
+      await env.DB.prepare(
+        'UPDATE workflow_requests SET approver2Json = ?, status = ?, currentStep = ?, returnReason = ?, updatedAt = ? WHERE id = ?'
+      ).bind(JSON.stringify(list), '差し戻し', 'returned', reason || null, now, id).run();
+    } else {
+      list[idx].status = '承認済';
+      list[idx].at = now;
+      var allApproved = list.every(function (x) { return x.status === '承認済'; });
+      var newStep = allApproved ? 'final' : 'approver2';
+      await env.DB.prepare(
+        'UPDATE workflow_requests SET approver2Json = ?, currentStep = ?, updatedAt = ? WHERE id = ?'
+      ).bind(JSON.stringify(list), newStep, now, id).run();
+      if (newStep === 'final' && row.finalApproverId) {
+        return { ok: true, nextRecipientIds: [row.finalApproverId], requestInfo: { title: row.title, workflowType: row.workflowType, applicantName: row.applicantName } };
+      }
+    }
+    return { ok: true };
+  }
+
+  if (step === 'final') {
+    if (row.currentStep !== 'final') return { error: 'wrong_step' };
+    if (row.finalApproverId !== userId) return { error: 'not_your_turn' };
+    if (decision === 'reject') {
+      await env.DB.prepare(
+        'UPDATE workflow_requests SET finalApproverStatus = ?, finalApproverAt = ?, status = ?, currentStep = ?, updatedAt = ? WHERE id = ?'
+      ).bind('却下', now, '却下', 'rejected', now, id).run();
+    } else if (decision === 'return') {
+      await env.DB.prepare(
+        'UPDATE workflow_requests SET finalApproverStatus = ?, finalApproverAt = ?, status = ?, currentStep = ?, returnReason = ?, updatedAt = ? WHERE id = ?'
+      ).bind('差し戻し', now, '差し戻し', 'returned', reason || null, now, id).run();
+    } else {
+      await env.DB.prepare(
+        'UPDATE workflow_requests SET finalApproverStatus = ?, finalApproverAt = ?, status = ?, currentStep = ?, updatedAt = ? WHERE id = ?'
+      ).bind('承認済', now, '承認済', 'done', now, id).run();
+      /* 最終決済が完了した時点で、申請者本人へ通知する（確認者がまだ確認していなくても、
+       * 決済フロー自体はここで完了済みのため通知してよい）。申請者自身が最終承認者を
+       * 兼ねているケース（自分で自分の申請を決済した場合）は通知不要。 */
+      if (row.applicantId && row.applicantId !== userId) {
+        return {
+          ok: true,
+          completedApplicantId: row.applicantId,
+          requestInfo: { title: row.title, workflowType: row.workflowType, applicantName: row.applicantName }
+        };
+      }
+    }
+    return { ok: true };
+  }
+
+  return { error: 'invalid_step' };
+}
+
+async function resubmitWorkflowRequest(env, id, userId, data) {
+  /* 差し戻された申請を、申請者が内容を確認・修正のうえ再申請する。
+   * 承認ルート（承認者1・承認者2・最終承認者・確認者）は変更せず、
+   * 各ステップの承認状況だけを「承認待ち」にリセットして審査を最初からやり直す。 */
+  var row = await env.DB.prepare('SELECT * FROM workflow_requests WHERE id = ?').bind(id).first();
+  if (!row) return { error: 'not_found' };
+  if (row.applicantId !== userId) return { error: 'forbidden' };
+  if (row.status !== '差し戻し') return { error: 'not_returned' };
+  var now = new Date().toISOString();
+
+  var approver2 = [];
+  try { approver2 = JSON.parse(row.approver2Json || '[]'); } catch (e) { approver2 = []; }
+  if (!Array.isArray(approver2)) approver2 = [];
+  approver2 = approver2.map(function (a) { return { id: a.id, name: a.name, status: '承認待ち', at: null }; });
+  var nextStep = row.approver1Id ? 'approver1' : (approver2.length ? 'approver2' : 'final');
+  var newApprover1Status = row.approver1Id ? '承認待ち' : null;
+
+  var title = (data && typeof data.title === 'string' && data.title.trim()) ? data.title : row.title;
+  var content = (data && typeof data.content === 'string') ? data.content : (row.content || '');
+  var fileNames;
+  if (data && Array.isArray(data.fileNames)) {
+    fileNames = data.fileNames;
+  } else {
+    try { fileNames = JSON.parse(row.fileNames || '[]'); } catch (e) { fileNames = []; }
+    if (!Array.isArray(fileNames)) fileNames = [];
+  }
+
+  await env.DB.prepare(
+    'UPDATE workflow_requests SET title = ?, content = ?, fileNames = ?, ' +
+    'approver1Status = ?, approver1At = ?, approver2Json = ?, finalApproverStatus = ?, finalApproverAt = ?, ' +
+    'returnReason = ?, status = ?, currentStep = ?, updatedAt = ? WHERE id = ?'
+  ).bind(
+    title, content, JSON.stringify(fileNames),
+    newApprover1Status, null, JSON.stringify(approver2), '承認待ち', null,
+    null, '審査中', nextStep, now, id
+  ).run();
+  return { ok: true };
+}
+
+/* 送信一覧・受信一覧の「削除」：あくまでその人の画面から表示させなくするだけで、
+ * 申請データ自体（他の関係者から見える内容・承認フロー）は一切変更しない。
+ * list === 'sender' は送信一覧（申請者本人のみ）、list === 'receiver' は
+ * 受信一覧（承認者1・承認者2・最終承認者のいずれかとして関与している人のみ）
+ * から、それぞれそのユーザーIDを非表示リストに追加／削除する。 */
+async function setWorkflowRequestHidden(env, id, userId, list, hidden) {
+  var row = await env.DB.prepare('SELECT * FROM workflow_requests WHERE id = ?').bind(id).first();
+  if (!row) return { error: 'not_found' };
+  var col;
+  if (list === 'sender') {
+    if (row.applicantId !== userId) return { error: 'forbidden' };
+    col = 'hiddenFromSenderJson';
+  } else if (list === 'receiver') {
+    var approver2 = [];
+    try { approver2 = JSON.parse(row.approver2Json || '[]'); } catch (e) { approver2 = []; }
+    if (!Array.isArray(approver2)) approver2 = [];
+    var isInvolved = row.approver1Id === userId || row.finalApproverId === userId ||
+      approver2.some(function (a) { return a.id === userId; });
+    if (!isInvolved) return { error: 'forbidden' };
+    col = 'hiddenFromReceiverJson';
+  } else {
+    return { error: 'invalid_request' };
+  }
+  var ids;
+  try { ids = JSON.parse(row[col] || '[]'); } catch (e) { ids = []; }
+  if (!Array.isArray(ids)) ids = [];
+  if (hidden) {
+    if (ids.indexOf(userId) === -1) ids.push(userId);
+  } else {
+    ids = ids.filter(function (x) { return x !== userId; });
+  }
+  /* これは本人の表示設定にすぎないため、他の関係者に見える updatedAt は更新しない。 */
+  await env.DB.prepare('UPDATE workflow_requests SET ' + col + ' = ? WHERE id = ?').bind(JSON.stringify(ids), id).run();
+  return { ok: true };
+}
+
+async function handleApi(pathname, request, env, authedUserId) {
+  var parts = pathname.split('/').filter(Boolean); // ["api", "properties", ":id"?]
+  var resource = parts[1];
+  var id = parts[2] ? decodeURIComponent(parts[2]) : null;
+
+  if (resource === 'me') {
+    if (request.method === 'GET' && !id) {
+      var meRow = await env.DB.prepare(
+        'SELECT id, name, email, department, role, title, kana, quickLinks, workflowLastSeenAt, themeAccent, themeBg, calendarColor, calendarWatchIds, calendarViewMode FROM users WHERE id = ?'
+      ).bind(authedUserId).first();
+      if (!meRow) return json({ error: 'not_found' }, 404);
+      return json(meRow);
+    }
+    return json({ error: 'not_found' }, 404);
+  }
+
+  if (resource === 'properties') {
+    if (request.method === 'GET' && !id) {
+      var listResult = await env.DB.prepare('SELECT * FROM properties').all();
+      return json(listResult.results || []);
+    }
+    if (request.method === 'POST' && !id) {
+      var createData;
+      try { createData = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+      var newId = crypto.randomUUID();
+      await insertProperty(env, newId, createData || {});
+      return json({ id: newId });
+    }
+    if (request.method === 'PUT' && id) {
+      var updateData;
+      try { updateData = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+      await updateProperty(env, id, updateData || {});
+      return json({ id: id });
+    }
+    return json({ error: 'not_found' }, 404);
+  }
+
+  if (resource === 'progress') {
+    if (request.method === 'GET' && !id) {
+      var bankExtCols = BANK_EXT_FIELDS.map(function (f) { return 'pbe.' + f; }).join(', ');
+      var progressListResult = await env.DB.prepare(
+        'SELECT pr.*, ' + bankExtCols + ' FROM progress_records pr LEFT JOIN progress_bank_ext pbe ON pbe.id = pr.id'
+      ).all();
+      return json(progressListResult.results || []);
+    }
+    if (request.method === 'POST' && !id) {
+      var progressCreateData;
+      try { progressCreateData = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+      var newProgressId = crypto.randomUUID();
+      await insertProgressRecord(env, newProgressId, progressCreateData || {});
+      await upsertProgressBankExt(env, newProgressId, progressCreateData || {});
+      return json({ id: newProgressId });
+    }
+    if (request.method === 'PUT' && id) {
+      var progressUpdateData;
+      try { progressUpdateData = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+      await updateProgressRecord(env, id, progressUpdateData || {});
+      await upsertProgressBankExt(env, id, progressUpdateData || {});
+      return json({ id: id });
+    }
+    return json({ error: 'not_found' }, 404);
+  }
+
+  if (resource === 'properties2') {
+    if (request.method === 'GET' && !id) {
+      await autoAdvanceProperty2Statuses(env);
+      var p2ListResult = await env.DB.prepare('SELECT * FROM properties2 ORDER BY propertyNo').all();
+      return json(p2ListResult.results || []);
+    }
+    if (request.method === 'POST' && !id) {
+      var p2CreateData;
+      try { p2CreateData = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+      var newP2Id = crypto.randomUUID();
+      var p2CreateResult = await insertProperty2(env, newP2Id, p2CreateData || {});
+      return json({ id: newP2Id, propertyNo: p2CreateResult.propertyNo });
+    }
+    if (request.method === 'PUT' && id) {
+      var p2UpdateData;
+      try { p2UpdateData = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+      await updateProperty2(env, id, p2UpdateData || {});
+      return json({ id: id });
+    }
+    return json({ error: 'not_found' }, 404);
+  }
+
+  if (resource === 'deals') {
+    if (request.method === 'GET' && !id) {
+      var dealListResult = await env.DB.prepare('SELECT * FROM deals2').all();
+      return json(dealListResult.results || []);
+    }
+    if (request.method === 'POST' && !id) {
+      var dealCreateData;
+      try { dealCreateData = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+      if (!dealCreateData || !dealCreateData.property2Id) return json({ error: 'invalid_request' }, 400);
+      var newDealId = crypto.randomUUID();
+      await insertDeal(env, newDealId, dealCreateData);
+      // 案件化: 紐づく物件のステータスを「申込あり」に変更
+      await setProperty2Status(env, dealCreateData.property2Id, '申込あり');
+      return json({ id: newDealId });
+    }
+    if (request.method === 'PUT' && id) {
+      var dealUpdateData;
+      try { dealUpdateData = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+      await updateDeal(env, id, dealUpdateData || {});
+      // SBJ・イオンいずれかの決済日が入力されたら物件を「販売済」にし、販売中一覧から消す
+      var settlementDate = dealUpdateData.sbjSettlementDate || dealUpdateData.aeonSettlementDate;
+      if (settlementDate) {
+        var dealRow = await env.DB.prepare('SELECT property2Id FROM deals2 WHERE id = ?').bind(id).first();
+        if (dealRow && dealRow.property2Id) {
+          await setProperty2Status(env, dealRow.property2Id, '販売済');
+        }
+      }
+      return json({ id: id });
+    }
+    return json({ error: 'not_found' }, 404);
+  }
+
+  if (resource === 'progress-table') {
+    if (request.method === 'GET' && !id) {
+      var ptListResult = await env.DB.prepare('SELECT * FROM progress_table_deals ORDER BY createdAt DESC').all();
+      return json((ptListResult.results || []).map(expandPtRow));
+    }
+    if (request.method === 'POST' && !id) {
+      var ptCreateData;
+      try { ptCreateData = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+      var newPtId = crypto.randomUUID();
+      await insertPtDeal(env, newPtId, ptCreateData || {});
+      return json({ id: newPtId });
+    }
+    if (request.method === 'PUT' && id) {
+      var ptUpdateData;
+      try { ptUpdateData = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+      await updatePtDeal(env, id, ptUpdateData || {});
+      return json({ id: id });
+    }
+    if (request.method === 'DELETE' && id) {
+      await env.DB.prepare('DELETE FROM progress_table_deals WHERE id = ?').bind(id).run();
+      return json({ ok: true });
+    }
+    return json({ error: 'not_found' }, 404);
+  }
+
+  if (resource === 'vacancies') {
+    if (request.method === 'GET' && !id) {
+      var vacListResult = await env.DB.prepare('SELECT * FROM vacancy_listings ORDER BY createdAt DESC').all();
+      return json(vacListResult.results || []);
+    }
+    if (request.method === 'POST' && !id) {
+      var vacCreateData;
+      try { vacCreateData = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+      var newVacId = crypto.randomUUID();
+      await insertVacancy(env, newVacId, vacCreateData || {});
+      return json({ id: newVacId });
+    }
+    if (request.method === 'PUT' && id) {
+      var vacUpdateData;
+      try { vacUpdateData = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+      await updateVacancy(env, id, vacUpdateData || {});
+      return json({ id: id });
+    }
+    if (request.method === 'DELETE' && id) {
+      await env.DB.prepare('DELETE FROM vacancy_listings WHERE id = ?').bind(id).run();
+      return json({ ok: true });
+    }
+    return json({ error: 'not_found' }, 404);
+  }
+
+  if (resource === 'customers') {
+    if (request.method === 'GET' && !id) {
+      var custListResult = await env.DB.prepare('SELECT * FROM customers ORDER BY customerNo').all();
+      return json((custListResult.results || []).map(parseCustomerRow));
+    }
+    if (request.method === 'POST' && !id) {
+      var custCreateData;
+      try { custCreateData = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+      var newCustId = crypto.randomUUID();
+      var custCreateResult = await insertCustomer(env, newCustId, custCreateData || {});
+      return json({ id: newCustId, customerNo: custCreateResult.customerNo });
+    }
+    if (request.method === 'PUT' && id) {
+      var custUpdateData;
+      try { custUpdateData = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+      await updateCustomer(env, id, custUpdateData || {});
+      return json({ id: id });
+    }
+    return json({ error: 'not_found' }, 404);
+  }
+
+  if (resource === 'users') {
+    if (request.method === 'GET' && !id) {
+      /* パスワードハッシュ・saltそのものはクライアントへ一切返さない。
+       * 管理者メニューに「設定済み／未設定」を表示できるよう、有無（真偽値）だけを
+       * hasPassword として付け加える。 */
+      var usersResult = await env.DB.prepare(
+        'SELECT id, name, email, notifyEmail, department, role, title, kana, quickLinks, googleConnectedAt, calendarColor, passwordHash FROM users'
+      ).all();
+      var usersOut = (usersResult.results || []).map(function (u) {
+        var hasPassword = !!u.passwordHash;
+        delete u.passwordHash;
+        u.hasPassword = hasPassword;
+        return u;
+      });
+      return json(usersOut);
+    }
+    if (request.method === 'PUT' && id) {
+      var userData;
+      try { userData = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+
+      /* 管理者メニューからのパスワードリセット／初回設定リンクの発行：管理者のみ実行可能。
+       * passwordHash/passwordSaltをクリアするだけで、新しいパスワードそのものは
+       * 設定しない。以前はこの後、対象ユーザーが次回ログイン時にユーザー一覧から
+       * 自分を選ぶだけで（本人確認なしに）新しいパスワードを設定できてしまって
+       * いたため（アカウント乗っ取りの穴）、ここで使い捨てトークンを発行し、
+       * そのトークンを含むリンクを経由しないと設定できないようにする。
+       * トークンは48時間で失効し、DBにはそのハッシュだけを保存する。
+       * 管理者を含め、誰もそのユーザーの新しいパスワードそのものを知ることはない。 */
+      if (userData && userData.resetPassword === true) {
+        if (!(await isAdminUser(env, authedUserId))) return json({ error: 'forbidden' }, 403);
+        var resetTargetRow = await env.DB.prepare('SELECT id, name, notifyEmail FROM users WHERE id = ?').bind(id).first();
+        if (!resetTargetRow) return json({ error: 'user_not_found' }, 404);
+        var setupToken = randomUrlSafeToken();
+        var setupTokenHash = await sha256Hex(setupToken);
+        var setupExpiresAt = new Date(Date.now() + PASSWORD_SETUP_TOKEN_TTL_MS).toISOString();
+        await env.DB.prepare(
+          'UPDATE users SET passwordHash = NULL, passwordSalt = NULL, passwordSetupTokenHash = ?, passwordSetupTokenExpiresAt = ? WHERE id = ?'
+        ).bind(setupTokenHash, setupExpiresAt, id).run();
+        var setupUrl = new URL(request.url).origin + '/login.html?setup=' + encodeURIComponent(id) + '&token=' + encodeURIComponent(setupToken);
+        if (resetTargetRow.notifyEmail) {
+          try {
+            await sendNotificationEmails(
+              env, [id], 'エイトファミリア社内ポータル：パスワード設定のご案内',
+              resetTargetRow.name + '様\n\n社内ポータルのパスワードを設定（再設定）してください。\n下記のリンクから、48時間以内にご自身で新しいパスワードを設定していただけます。\n\n' + setupUrl + '\n\n※このリンクは一度使用するか、48時間が経過すると無効になります。\n心当たりがない場合は、このメールを破棄してください。'
+            );
+          } catch (e) { /* メール送信に失敗しても、管理者にはリンクを返すため致命的ではない */ }
+        }
+        return json({ ok: true, setupUrl: setupUrl, expiresAt: setupExpiresAt, emailedTo: resetTargetRow.notifyEmail || null });
+      }
+
+      var field = Object.keys(userData || {})[0];
+      if (!field || USER_EDITABLE_FIELDS.indexOf(field) === -1) {
+        return json({ error: 'invalid_field' }, 400);
+      }
+      /* 所属・権限の変更は管理者メニュー専用の操作であり、誰でも変更できて
+       * しまうと自分や他人の権限を勝手に「管理者」へ昇格できてしまうため、
+       * 対象が自分自身であっても必ず管理者のみに限定する。
+       * それ以外の項目（よく使うリンク・表示設定・カレンダー関連など）は、
+       * 本人による自己設定として従来どおり誰でも自分の分だけ変更できる。 */
+      var isSelfEdit = id === authedUserId;
+      var editorIsAdmin = await isAdminUser(env, authedUserId);
+      if (field === 'department' || field === 'role' || field === 'notifyEmail') {
+        if (!editorIsAdmin) return json({ error: 'forbidden' }, 403);
+      } else if (!isSelfEdit && !editorIsAdmin) {
+        return json({ error: 'forbidden' }, 403);
+      }
+      await env.DB.prepare('UPDATE users SET ' + field + ' = ? WHERE id = ?')
+        .bind(userData[field], id).run();
+      return json({ ok: true });
+    }
+    if (request.method === 'DELETE' && id) {
+      /* 主に運用開始前の重複登録・誤登録ユーザーを管理者メニューから整理する
+       * ための機能。管理者のみ実行可能。自分自身の削除は防止する（ログアウト
+       * できなくなるため）。 */
+      if (!(await isAdminUser(env, authedUserId))) return json({ error: 'forbidden' }, 403);
+      if (id === authedUserId) {
+        return json({ error: 'cannot_delete_self' }, 400);
+      }
+      await env.DB.prepare('DELETE FROM users WHERE id = ?').bind(id).run();
+      return json({ ok: true });
+    }
+    return json({ error: 'not_found' }, 404);
+  }
+
+  if (resource === 'workflow-requests') {
+    if (request.method === 'GET' && !id) {
+      var wfListResult = await env.DB.prepare('SELECT * FROM workflow_requests ORDER BY requestNo DESC').all();
+      return json((wfListResult.results || []).map(parseWorkflowRequestRow));
+    }
+    if (request.method === 'POST' && !id) {
+      var wfCreateData;
+      try { wfCreateData = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+      /* 承認者1は任意（未選択の場合は承認者2、それも無ければ最終承認へ直接進む）。
+       * 最終承認者のみ必須。 */
+      if (!wfCreateData || !wfCreateData.finalApproverId) {
+        return json({ error: 'invalid_request' }, 400);
+      }
+      var newWfId = crypto.randomUUID();
+      var wfCreateResult = await insertWorkflowRequest(env, newWfId, wfCreateData, authedUserId);
+      /* 承認依頼メール通知（新規申請時のみ）。送信に失敗しても申請自体は
+       * 既に成功しているため、ここでの失敗が応答に影響しないようにする。 */
+      try {
+        await sendApprovalRequestEmails(env, wfCreateResult.initialRecipientIds, {
+          applicantName: wfCreateResult.applicantName,
+          title: wfCreateData.title,
+          workflowType: wfCreateData.workflowType,
+          portalUrl: 'https://eight-familia-portal.radixtestchime.workers.dev/'
+        });
+      } catch (e) { /* 通知メールの失敗は申請処理に影響させない */ }
+      try {
+        await sendPushToUsers(env, wfCreateResult.initialRecipientIds, {
+          title: '承認待ちの申請があります',
+          body: (wfCreateResult.applicantName || '申請者') + 'さんから「' + (wfCreateData.title || wfCreateData.workflowType || '申請') + '」の承認依頼が届いています。',
+          url: '/?openWorkflow=' + encodeURIComponent(newWfId)
+        });
+      } catch (e) { /* プッシュ通知の失敗は申請処理に影響させない */ }
+      try {
+        await createNotifications(
+          env, wfCreateResult.initialRecipientIds, 'approval_pending',
+          'ワークフローの承認があります',
+          (wfCreateResult.applicantName || '申請者') + 'さんからの「' + (wfCreateData.title || wfCreateData.workflowType || '申請') + '」',
+          '/?openWorkflow=' + encodeURIComponent(newWfId)
+        );
+      } catch (e) { /* お知らせ記録の失敗は申請処理に影響させない */ }
+      return json({ id: newWfId, requestNo: wfCreateResult.requestNo });
+    }
+    if (request.method === 'PUT' && id) {
+      var wfActionData;
+      try { wfActionData = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+      if (!wfActionData || !wfActionData.step) {
+        return json({ error: 'invalid_request' }, 400);
+      }
+      if (wfActionData.step === 'withdraw') {
+        var wfWithdrawResult = await withdrawWorkflowRequest(env, id, authedUserId);
+        if (wfWithdrawResult.error) return json(wfWithdrawResult, 400);
+        return json({ ok: true });
+      }
+      if (wfActionData.step === 'resubmit') {
+        var wfResubmitResult = await resubmitWorkflowRequest(env, id, authedUserId, wfActionData);
+        if (wfResubmitResult.error) return json(wfResubmitResult, 400);
+        return json({ ok: true });
+      }
+      if (wfActionData.step === 'hide') {
+        var wfHideResult = await setWorkflowRequestHidden(
+          env, id, authedUserId,
+          wfActionData.list === 'receiver' ? 'receiver' : 'sender',
+          wfActionData.hidden !== false
+        );
+        if (wfHideResult.error) return json(wfHideResult, 400);
+        return json({ ok: true });
+      }
+      if (!wfActionData.decision) {
+        return json({ error: 'invalid_request' }, 400);
+      }
+      var actResult = await actOnWorkflowRequest(env, id, authedUserId, wfActionData.step, wfActionData.decision, wfActionData.reason);
+      if (actResult.error) return json(actResult, 400);
+      if (actResult.nextRecipientIds && actResult.nextRecipientIds.length) {
+        /* 承認の番が次の承認者へ進んだ場合、その人（たち）へもメール・プッシュで通知する
+         * （新規申請時の初回通知と同じ内容・仕組み）。失敗しても承認操作自体には影響させない。 */
+        try {
+          await sendApprovalRequestEmails(env, actResult.nextRecipientIds, {
+            applicantName: actResult.requestInfo.applicantName,
+            title: actResult.requestInfo.title,
+            workflowType: actResult.requestInfo.workflowType,
+            portalUrl: 'https://eight-familia-portal.radixtestchime.workers.dev/'
+          });
+        } catch (e) { /* 通知メールの失敗は承認処理に影響させない */ }
+        try {
+          await sendPushToUsers(env, actResult.nextRecipientIds, {
+            title: '承認待ちの申請があります',
+            body: (actResult.requestInfo.applicantName || '申請者') + 'さんからの「' + (actResult.requestInfo.title || actResult.requestInfo.workflowType || '申請') + '」の承認があなたの番になりました。',
+            url: '/?openWorkflow=' + encodeURIComponent(id)
+          });
+        } catch (e) { /* プッシュ通知の失敗は承認処理に影響させない */ }
+        try {
+          await createNotifications(
+            env, actResult.nextRecipientIds, 'approval_pending',
+            'ワークフローの承認があります',
+            (actResult.requestInfo.applicantName || '申請者') + 'さんからの「' + (actResult.requestInfo.title || actResult.requestInfo.workflowType || '申請') + '」',
+            '/?openWorkflow=' + encodeURIComponent(id)
+          );
+        } catch (e) { /* お知らせ記録の失敗は承認処理に影響させない */ }
+      }
+      /* 最終決済が完了した場合は、申請者本人へ「決済されました」の通知を送る
+       * （確認者の確認が未完了でも、決済フロー自体はここで完了しているため通知する）。 */
+      if (actResult.completedApplicantId) {
+        var doneSubject = '【社内ポータル】決済完了：' + (actResult.requestInfo.title || actResult.requestInfo.workflowType || '申請');
+        var doneBodyText =
+          'あなたが申請した「' + (actResult.requestInfo.title || actResult.requestInfo.workflowType || '申請') + '」が最終決済されました。\n\n' +
+          '社内ポータルの「申請一覧」からご確認いただけます。\n' +
+          'https://eight-familia-portal.radixtestchime.workers.dev/';
+        try {
+          await sendNotificationEmails(env, [actResult.completedApplicantId], doneSubject, doneBodyText);
+        } catch (e) { /* 通知メールの失敗は承認処理に影響させない */ }
+        try {
+          await sendPushToUsers(env, [actResult.completedApplicantId], {
+            title: '申請が決済されました',
+            body: '「' + (actResult.requestInfo.title || actResult.requestInfo.workflowType || '申請') + '」が最終決済されました。',
+            url: '/?openWorkflow=' + encodeURIComponent(id)
+          });
+        } catch (e) { /* プッシュ通知の失敗は承認処理に影響させない */ }
+        try {
+          await createNotifications(
+            env, [actResult.completedApplicantId], 'workflow_done',
+            '申請したワークフローが決済されました',
+            '「' + (actResult.requestInfo.title || actResult.requestInfo.workflowType || '申請') + '」',
+            '/?openWorkflow=' + encodeURIComponent(id)
+          );
+        } catch (e) { /* お知らせ記録の失敗は承認処理に影響させない */ }
+      }
+      return json({ ok: true });
+    }
+    return json({ error: 'not_found' }, 404);
+  }
+
+  if (resource === 'workflow-files' && request.method === 'POST' && !id) {
+    /* ワークフロー申請の添付資料アップロード。申請作成前にファイルをR2へ保存し、
+     * 返却されたidを申請データのfileNamesへ入れて送信する（承認者側はこのidで
+     * プレビュー・ダウンロードできる： /files/wfreq/:id ）。 */
+    var wfFileForm;
+    try { wfFileForm = await request.formData(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+    var wfFile = wfFileForm.get('file');
+    if (!wfFile || typeof wfFile.arrayBuffer !== 'function') return json({ error: 'no_file' }, 400);
+    var wfFileId = crypto.randomUUID();
+    var wfFileContentType = wfFile.type || 'application/octet-stream';
+    await env.MYOSOKU_BUCKET.put('wfreq/' + wfFileId, wfFile.stream(), {
+      httpMetadata: { contentType: wfFileContentType },
+      customMetadata: { fileName: wfFile.name || 'ファイル' }
+    });
+    return json({ id: wfFileId, name: wfFile.name || 'ファイル', size: wfFile.size || 0, contentType: wfFileContentType });
+  }
+
+  if (resource === 'task-files' && request.method === 'POST' && !id) {
+    /* タスクの添付ファイルアップロード。以前はファイル名の文字列だけを保存していて
+     * 実体がどこにも保存されていなかったため、担当者が添付しても誰も中身を見られない
+     * 状態だった。ワークフロー添付（/api/workflow-files）と同じ仕組みでR2へ保存し、
+     * 返却されたid・ファイル名・サイズ・種類をタスクのfileNamesへ入れて送信する
+     * （/files/taskfile/:id でプレビュー・ダウンロードできる）。 */
+    var taskFileForm;
+    try { taskFileForm = await request.formData(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+    var taskFile = taskFileForm.get('file');
+    if (!taskFile || typeof taskFile.arrayBuffer !== 'function') return json({ error: 'no_file' }, 400);
+    var taskFileId = crypto.randomUUID();
+    var taskFileContentType = taskFile.type || 'application/octet-stream';
+    await env.MYOSOKU_BUCKET.put('taskfile/' + taskFileId, taskFile.stream(), {
+      httpMetadata: { contentType: taskFileContentType },
+      customMetadata: { fileName: taskFile.name || 'ファイル' }
+    });
+    return json({ id: taskFileId, name: taskFile.name || 'ファイル', size: taskFile.size || 0, contentType: taskFileContentType });
+  }
+
+  if (resource === 'workflow-drafts') {
+    /* 申請の下書き保存：動的ワークフロー（WF_DYNAMIC_FORMS）の入力内容を、
+     * 申請経路を決める前の段階で保存しておける機能。自分の下書きのみ
+     * 一覧取得・更新・削除ができる（他人の下書きは見えない）。
+     * fieldValuesJson … フィールドkeyごとの入力値（チェックボックスはtrue/false）
+     * fileValuesJson … フィールドkeyごとの添付ファイル参照（{id, name, size, contentType}）。
+     *   添付ファイルは選択した時点で /api/workflow-files にすでにアップロード
+     *   済みのため、下書き保存時にはその参照を保存するだけでよい。 */
+    if (request.method === 'GET' && !id) {
+      var wfdListResult = await env.DB.prepare('SELECT * FROM workflow_drafts WHERE applicantId = ? ORDER BY updatedAt DESC').bind(authedUserId).all();
+      return json((wfdListResult.results || []).map(parseWorkflowDraftRow));
+    }
+    if (request.method === 'POST' && !id) {
+      var wfdCreateData;
+      try { wfdCreateData = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+      if (!wfdCreateData || !wfdCreateData.workflowScope || !wfdCreateData.workflowName) {
+        return json({ error: 'invalid_request' }, 400);
+      }
+      var newWfdId = crypto.randomUUID();
+      var wfdNow = new Date().toISOString();
+      var wfdApplicantRow = await env.DB.prepare('SELECT name FROM users WHERE id = ?').bind(authedUserId).first();
+      await env.DB.prepare(
+        'INSERT INTO workflow_drafts (id, applicantId, applicantName, workflowScope, workflowName, title, fieldValuesJson, fileValuesJson, createdAt, updatedAt) ' +
+        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+      ).bind(
+        newWfdId, authedUserId, (wfdApplicantRow && wfdApplicantRow.name) || '',
+        wfdCreateData.workflowScope, wfdCreateData.workflowName, wfdCreateData.title || '',
+        JSON.stringify(wfdCreateData.fieldValues && typeof wfdCreateData.fieldValues === 'object' ? wfdCreateData.fieldValues : {}),
+        JSON.stringify(wfdCreateData.fileValues && typeof wfdCreateData.fileValues === 'object' ? wfdCreateData.fileValues : {}),
+        wfdNow, wfdNow
+      ).run();
+      return json({ id: newWfdId });
+    }
+    if (request.method === 'PUT' && id) {
+      var wfdRow = await env.DB.prepare('SELECT applicantId FROM workflow_drafts WHERE id = ?').bind(id).first();
+      if (!wfdRow || wfdRow.applicantId !== authedUserId) return json({ error: 'not_found' }, 404);
+      var wfdUpdateData;
+      try { wfdUpdateData = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+      if (!wfdUpdateData) return json({ error: 'invalid_request' }, 400);
+      var wfdUpdateNow = new Date().toISOString();
+      await env.DB.prepare(
+        'UPDATE workflow_drafts SET title = ?, fieldValuesJson = ?, fileValuesJson = ?, updatedAt = ? WHERE id = ?'
+      ).bind(
+        wfdUpdateData.title || '',
+        JSON.stringify(wfdUpdateData.fieldValues && typeof wfdUpdateData.fieldValues === 'object' ? wfdUpdateData.fieldValues : {}),
+        JSON.stringify(wfdUpdateData.fileValues && typeof wfdUpdateData.fileValues === 'object' ? wfdUpdateData.fileValues : {}),
+        wfdUpdateNow, id
+      ).run();
+      return json({ ok: true });
+    }
+    if (request.method === 'DELETE' && id) {
+      var wfdDelRow = await env.DB.prepare('SELECT applicantId FROM workflow_drafts WHERE id = ?').bind(id).first();
+      if (!wfdDelRow || wfdDelRow.applicantId !== authedUserId) return json({ error: 'not_found' }, 404);
+      await env.DB.prepare('DELETE FROM workflow_drafts WHERE id = ?').bind(id).run();
+      return json({ ok: true });
+    }
+    return json({ error: 'not_found' }, 404);
+  }
+
+  if (resource === 'tasks') {
+    if (request.method === 'GET' && !id) {
+      var tasksResult = await env.DB.prepare('SELECT * FROM tasks ORDER BY createdAt DESC').all();
+      return json((tasksResult.results || []).map(parseTaskRow));
+    }
+    if (request.method === 'POST' && !id) {
+      var taskData;
+      try { taskData = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+      if (!taskData || !String(taskData.title || '').trim()) {
+        return json({ error: 'invalid_request' }, 400);
+      }
+      var taskAssigneeIds = Array.isArray(taskData.assigneeIds) ? taskData.assigneeIds.filter(Boolean) : [];
+      var taskNamesById = await lookupUserNames(env, [authedUserId].concat(taskAssigneeIds));
+      var taskAssignees = taskAssigneeIds.map(function (aid) {
+        return { id: aid, name: taskNamesById[aid] || '' };
+      });
+      var newTaskId = crypto.randomUUID();
+      var taskNow = new Date().toISOString();
+      await env.DB.prepare(
+        'INSERT INTO tasks (id, title, content, dueDate, requesterId, requesterName, assigneeJson, fileNames, status, completedAt, createdAt, updatedAt) ' +
+        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+      ).bind(
+        newTaskId,
+        taskData.title || '',
+        taskData.content || '',
+        taskData.dueDate || null,
+        authedUserId,
+        taskNamesById[authedUserId] || '',
+        JSON.stringify(taskAssignees),
+        JSON.stringify(Array.isArray(taskData.fileNames) ? taskData.fileNames : []),
+        '未完了', null, taskNow, taskNow
+      ).run();
+      await insertTaskHistory(env, newTaskId, authedUserId, taskNamesById[authedUserId] || '', 'created', 'タスクを作成しました。');
+      var taskNotifyIds = taskAssigneeIds.filter(function (aid) { return aid !== authedUserId; });
+      if (taskNotifyIds.length) {
+        try {
+          await sendPushToUsers(env, taskNotifyIds, {
+            title: 'タスクが割り当てられました',
+            body: (taskNamesById[authedUserId] || '担当者') + 'さんから「' + (taskData.title || 'タスク') + '」が割り当てられました。',
+            url: '/?openTask=' + encodeURIComponent(newTaskId)
+          });
+        } catch (e) { /* プッシュ通知の失敗はタスク作成に影響させない */ }
+        try {
+          await createNotifications(
+            env, taskNotifyIds, 'task_assigned',
+            'あなたにタスクが依頼されました',
+            (taskNamesById[authedUserId] || '担当者') + 'さんからの「' + (taskData.title || 'タスク') + '」',
+            '/?openTask=' + encodeURIComponent(newTaskId)
+          );
+        } catch (e) { /* お知らせ記録の失敗はタスク作成に影響させない */ }
+      }
+      return json({ id: newTaskId });
+    }
+    if (request.method === 'PUT' && id) {
+      var taskUpdateData;
+      try { taskUpdateData = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+      if (!taskUpdateData) return json({ error: 'invalid_request' }, 400);
+
+      if (typeof taskUpdateData.title !== 'undefined') {
+        /* 詳細画面からの編集（件名・内容・期限・担当者・添付ファイル）。
+         * 更新前の内容を取得しておき、何の項目が変わったかを履歴に残す。 */
+        if (!String(taskUpdateData.title || '').trim()) {
+          return json({ error: 'invalid_request' }, 400);
+        }
+        var beforeTaskRow = await env.DB.prepare('SELECT title, content, dueDate, assigneeJson, fileNames FROM tasks WHERE id = ?').bind(id).first();
+        var editAssigneeIds = Array.isArray(taskUpdateData.assigneeIds) ? taskUpdateData.assigneeIds.filter(Boolean) : [];
+        var editNamesById = await lookupUserNames(env, [authedUserId].concat(editAssigneeIds));
+        var editAssignees = editAssigneeIds.map(function (aid) {
+          return { id: aid, name: editNamesById[aid] || '' };
+        });
+        var editNow = new Date().toISOString();
+        await env.DB.prepare(
+          'UPDATE tasks SET title = ?, content = ?, dueDate = ?, assigneeJson = ?, fileNames = ?, updatedAt = ? WHERE id = ?'
+        ).bind(
+          taskUpdateData.title || '',
+          taskUpdateData.content || '',
+          taskUpdateData.dueDate || null,
+          JSON.stringify(editAssignees),
+          JSON.stringify(Array.isArray(taskUpdateData.fileNames) ? taskUpdateData.fileNames : []),
+          editNow,
+          id
+        ).run();
+        if (beforeTaskRow) {
+          var changedFields = [];
+          if ((beforeTaskRow.title || '') !== (taskUpdateData.title || '')) changedFields.push('件名');
+          if ((beforeTaskRow.content || '') !== (taskUpdateData.content || '')) changedFields.push('内容');
+          if ((beforeTaskRow.dueDate || null) !== (taskUpdateData.dueDate || null)) changedFields.push('期限');
+          if ((beforeTaskRow.assigneeJson || '[]') !== JSON.stringify(editAssignees)) changedFields.push('担当者');
+          if ((beforeTaskRow.fileNames || '[]') !== JSON.stringify(Array.isArray(taskUpdateData.fileNames) ? taskUpdateData.fileNames : [])) changedFields.push('添付ファイル');
+          var editDetail = changedFields.length ? (changedFields.join('・') + 'を変更しました。') : '内容を保存しました（変更なし）。';
+          await insertTaskHistory(env, id, authedUserId, editNamesById[authedUserId] || '', 'edited', editDetail);
+          /* 新しく担当者に加わった人だけへ通知する（既存の担当者へ編集のたびに
+           * 再通知しないため、更新前の担当者リストと比較する）。 */
+          var beforeAssigneeIds = [];
+          try {
+            var beforeAssigneeList = JSON.parse(beforeTaskRow.assigneeJson || '[]');
+            if (Array.isArray(beforeAssigneeList)) beforeAssigneeIds = beforeAssigneeList.map(function (a) { return a.id; }).filter(Boolean);
+          } catch (e) { /* 旧データの形式不正は無視する */ }
+          var newlyAssignedIds = editAssigneeIds.filter(function (aid) {
+            return aid !== authedUserId && beforeAssigneeIds.indexOf(aid) === -1;
+          });
+          if (newlyAssignedIds.length) {
+            try {
+              await sendPushToUsers(env, newlyAssignedIds, {
+                title: 'タスクが割り当てられました',
+                body: (editNamesById[authedUserId] || '担当者') + 'さんから「' + (taskUpdateData.title || 'タスク') + '」が割り当てられました。',
+                url: '/?openTask=' + encodeURIComponent(id)
+              });
+            } catch (e) { /* プッシュ通知の失敗は編集処理に影響させない */ }
+            try {
+              await createNotifications(
+                env, newlyAssignedIds, 'task_assigned',
+                'あなたにタスクが依頼されました',
+                (editNamesById[authedUserId] || '担当者') + 'さんからの「' + (taskUpdateData.title || 'タスク') + '」',
+                '/?openTask=' + encodeURIComponent(id)
+              );
+            } catch (e) { /* お知らせ記録の失敗は編集処理に影響させない */ }
+          }
+        }
+        return json({ ok: true });
+      }
+
+      if (taskUpdateData.status !== '完了' && taskUpdateData.status !== '未完了') {
+        return json({ error: 'invalid_request' }, 400);
+      }
+      var taskBeforeStatusRow = await env.DB.prepare('SELECT title, requesterId FROM tasks WHERE id = ?').bind(id).first();
+      var taskUpdateNow = new Date().toISOString();
+      await env.DB.prepare('UPDATE tasks SET status = ?, completedAt = ?, updatedAt = ? WHERE id = ?')
+        .bind(taskUpdateData.status, taskUpdateData.status === '完了' ? taskUpdateNow : null, taskUpdateNow, id).run();
+      var statusActorNamesById = await lookupUserNames(env, [authedUserId]);
+      await insertTaskHistory(env, id, authedUserId, statusActorNamesById[authedUserId] || '', 'status_changed', 'ステータスを「' + taskUpdateData.status + '」に変更しました。');
+      /* タスクが完了にされた場合、依頼者本人（自分で完了にした場合は本人自身なので対象外）へ
+       * 通知する。未完了への戻しでは通知しない（完了の取り消しは単なる修正操作のため）。 */
+      if (taskUpdateData.status === '完了' && taskBeforeStatusRow && taskBeforeStatusRow.requesterId && taskBeforeStatusRow.requesterId !== authedUserId) {
+        var taskDoneTitle = taskBeforeStatusRow.title || 'タスク';
+        var taskDoneActorName = statusActorNamesById[authedUserId] || '担当者';
+        try {
+          await sendNotificationEmails(
+            env, [taskBeforeStatusRow.requesterId],
+            '【社内ポータル】タスク完了：' + taskDoneTitle,
+            taskDoneActorName + 'さんが、あなたの依頼した「' + taskDoneTitle + '」を完了にしました。\n\n' +
+            '社内ポータルの「タスク」からご確認いただけます。\n' +
+            'https://eight-familia-portal.radixtestchime.workers.dev/'
+          );
+        } catch (e) { /* 通知メールの失敗はステータス変更に影響させない */ }
+        try {
+          await sendPushToUsers(env, [taskBeforeStatusRow.requesterId], {
+            title: 'タスクが完了されました',
+            body: taskDoneActorName + 'さんが「' + taskDoneTitle + '」を完了にしました。',
+            url: '/?openTask=' + encodeURIComponent(id)
+          });
+        } catch (e) { /* プッシュ通知の失敗はステータス変更に影響させない */ }
+        try {
+          await createNotifications(
+            env, [taskBeforeStatusRow.requesterId], 'task_completed',
+            'あなたの依頼したタスクが完了されました',
+            taskDoneActorName + 'さんによる「' + taskDoneTitle + '」',
+            '/?openTask=' + encodeURIComponent(id)
+          );
+        } catch (e) { /* お知らせ記録の失敗はステータス変更に影響させない */ }
+      }
+      return json({ ok: true });
+    }
+    if (request.method === 'DELETE' && id) {
+      await env.DB.prepare('DELETE FROM tasks WHERE id = ?').bind(id).run();
+      await env.DB.prepare('DELETE FROM task_history WHERE taskId = ?').bind(id).run();
+      return json({ ok: true });
+    }
+    return json({ error: 'not_found' }, 404);
+  }
+
+  if (resource === 'task-history' && request.method === 'GET' && !id) {
+    var thUrl = new URL(request.url);
+    var thTaskId = thUrl.searchParams.get('taskId');
+    if (!thTaskId) return json({ error: 'invalid_request' }, 400);
+    var thResult = await env.DB.prepare('SELECT * FROM task_history WHERE taskId = ? ORDER BY createdAt ASC').bind(thTaskId).all();
+    return json(thResult.results || []);
+  }
+
+  if (resource === 'push-public-key' && request.method === 'GET' && !id) {
+    /* フロントエンドがプッシュ購読（PushManager.subscribe）を行う際に必要な
+     * VAPID公開鍵。秘密鍵とは違い公開して問題ない値のため、通常のvarsで保持している。
+     * 未設定（まだ秘密鍵の準備ができていない等）の間は null を返し、
+     * フロントエンド側は「通知を受け取る」UIを表示しない。 */
+    return json({ key: env.VAPID_PUBLIC_KEY || null });
+  }
+
+  if (resource === 'push-subscriptions') {
+    if (request.method === 'POST' && !id) {
+      /* ブラウザのPushManager.subscribe()が返す購読情報を保存する。
+       * 同じ端末・ブラウザから再度購読した場合（endpointが同じ）は、
+       * 既存の行を新しい内容で上書きする。 */
+      var pushSubData;
+      try { pushSubData = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+      if (!pushSubData || !pushSubData.endpoint || !pushSubData.keys || !pushSubData.keys.p256dh || !pushSubData.keys.auth) {
+        return json({ error: 'invalid_request' }, 400);
+      }
+      var pushSubNow = new Date().toISOString();
+      try {
+        await env.DB.prepare(
+          'INSERT INTO push_subscriptions (id, userId, endpoint, p256dh, auth, userAgent, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?) ' +
+          'ON CONFLICT(endpoint) DO UPDATE SET userId = excluded.userId, p256dh = excluded.p256dh, auth = excluded.auth, userAgent = excluded.userAgent, createdAt = excluded.createdAt'
+        ).bind(
+          crypto.randomUUID(), authedUserId, pushSubData.endpoint,
+          pushSubData.keys.p256dh, pushSubData.keys.auth,
+          pushSubData.userAgent || null, pushSubNow
+        ).run();
+      } catch (e) {
+        return json({ error: 'save_failed' }, 500);
+      }
+      return json({ ok: true });
+    }
+    if (request.method === 'DELETE' && !id) {
+      /* 「通知を受け取らない」への切り替え時に、その端末の購読だけを削除する
+       * （endpointをクエリ文字列で指定。本人の購読のみ削除できるようuserIdで絞る）。 */
+      var pushUnsubUrl = new URL(request.url);
+      var pushUnsubEndpoint = pushUnsubUrl.searchParams.get('endpoint');
+      if (!pushUnsubEndpoint) return json({ error: 'invalid_request' }, 400);
+      await env.DB.prepare('DELETE FROM push_subscriptions WHERE userId = ? AND endpoint = ?')
+        .bind(authedUserId, pushUnsubEndpoint).run();
+      return json({ ok: true });
+    }
+    return json({ error: 'not_found' }, 404);
+  }
+
+  if (resource === 'push-test' && request.method === 'POST' && !id) {
+    /* 設定画面の「テスト通知を送信」ボタン用。自分自身の購読済み端末すべてへ
+     * テスト通知を送る（VAPIDキー未設定の間はsendPushToUsersが何もせず終了する）。 */
+    await sendPushToUsers(env, [authedUserId], {
+      title: 'テスト通知',
+      body: 'これはポータルからのテスト通知です。この通知が届いていればプッシュ通知の設定は正常です。',
+      url: '/'
+    });
+    return json({ ok: true });
+  }
+
+  if (resource === 'notifications') {
+    /* ユーザーチップ横の「新着お知らせ」一覧。本人の分だけ取得・既読化できる
+     * （他人の通知IDを指定されても自分のものしか操作できないよう、常にuserIdで絞る）。 */
+    if (request.method === 'GET' && !id) {
+      var notifListResult = await env.DB.prepare(
+        'SELECT * FROM notifications WHERE userId = ? ORDER BY createdAt DESC LIMIT 50'
+      ).bind(authedUserId).all();
+      var notifRows = notifListResult.results || [];
+      var notifUnreadResult = await env.DB.prepare(
+        'SELECT COUNT(*) AS c FROM notifications WHERE userId = ? AND isRead = 0'
+      ).bind(authedUserId).first();
+      return json({
+        notifications: notifRows,
+        unreadCount: (notifUnreadResult && notifUnreadResult.c) || 0
+      });
+    }
+    if (request.method === 'PUT' && id) {
+      /* 個別の通知を既読にする（一覧の1件をクリックして開いた時など）。 */
+      await env.DB.prepare('UPDATE notifications SET isRead = 1 WHERE id = ? AND userId = ?')
+        .bind(id, authedUserId).run();
+      return json({ ok: true });
+    }
+    if (request.method === 'PUT' && !id) {
+      /* 一覧をまとめて既読にする（お知らせパネルを開いた時など）。 */
+      await env.DB.prepare('UPDATE notifications SET isRead = 1 WHERE userId = ? AND isRead = 0')
+        .bind(authedUserId).run();
+      return json({ ok: true });
+    }
+    return json({ error: 'not_found' }, 404);
+  }
+
+  if (resource === 'workflow-route-defaults') {
+    /* 各ワークフロー種別（通勤届・住所届は固定キー 'commute'、それ以外は
+     * 「scope||name」）ごとに、申請経路（承認者1・承認者2（全員）・最終承認者）の
+     * 初期値を一括で設定・保存しておくためのマスタ。管理者メニューから
+     * 誰か1人が設定すれば、以後その種類の申請画面を開いた全員に同じ初期値が
+     * 反映される（申請者はその場で個別に変更することもできる）。 */
+    if (request.method === 'GET' && !id) {
+      var wrdListResult = await env.DB.prepare('SELECT * FROM workflow_route_defaults').all();
+      return json((wrdListResult.results || []).map(function (r) {
+        var approver2Ids;
+        try { approver2Ids = JSON.parse(r.approver2Json || '[]'); } catch (e) { approver2Ids = []; }
+        if (!Array.isArray(approver2Ids)) approver2Ids = [];
+        var confirmerIds;
+        try { confirmerIds = JSON.parse(r.confirmerJson || '[]'); } catch (e) { confirmerIds = []; }
+        if (!Array.isArray(confirmerIds)) confirmerIds = [];
+        return {
+          key: r.key, approver1Id: r.approver1Id || null, approver2Ids: approver2Ids,
+          finalApproverId: r.finalApproverId || null, confirmerIds: confirmerIds,
+          updatedBy: r.updatedBy, updatedAt: r.updatedAt
+        };
+      }));
+    }
+    if (request.method === 'PUT' && id) {
+      var wrdData;
+      try { wrdData = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+      if (!wrdData) return json({ error: 'invalid_request' }, 400);
+      var wrdApprover2Ids = Array.isArray(wrdData.approver2Ids) ? wrdData.approver2Ids.filter(Boolean) : [];
+      var wrdConfirmerIds = Array.isArray(wrdData.confirmerIds) ? wrdData.confirmerIds.filter(Boolean) : [];
+      var wrdNow = new Date().toISOString();
+      var wrdUpdaterRow = await env.DB.prepare('SELECT name FROM users WHERE id = ?').bind(authedUserId).first();
+      await env.DB.prepare(
+        'INSERT INTO workflow_route_defaults (key, approver1Id, approver2Json, finalApproverId, confirmerJson, updatedBy, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?) ' +
+        'ON CONFLICT(key) DO UPDATE SET approver1Id = excluded.approver1Id, approver2Json = excluded.approver2Json, finalApproverId = excluded.finalApproverId, confirmerJson = excluded.confirmerJson, updatedBy = excluded.updatedBy, updatedAt = excluded.updatedAt'
+      ).bind(id, wrdData.approver1Id || null, JSON.stringify(wrdApprover2Ids), wrdData.finalApproverId || null, JSON.stringify(wrdConfirmerIds), (wrdUpdaterRow && wrdUpdaterRow.name) || '', wrdNow).run();
+      return json({ ok: true });
+    }
+    if (request.method === 'DELETE' && id) {
+      await env.DB.prepare('DELETE FROM workflow_route_defaults WHERE key = ?').bind(id).run();
+      return json({ ok: true });
+    }
+    return json({ error: 'not_found' }, 404);
+  }
+
+  if (resource === 'shared-quick-links') {
+    /* 「よく使うリンク」：全員が同じ内容を見る共通1件のマスタ（id='default'）。
+     * 閲覧は全員可能だが、保存（PUT。表示名の変更を含む）は管理者のみ
+     * （ここでroleを確認する。個人で追加するリンクは別途 users.quickLinks
+     * 側で本人のみが編集するため、ここでは扱わない）。 */
+    if (request.method === 'GET') {
+      var sqlRow = await env.DB.prepare('SELECT * FROM shared_quick_links WHERE id = ?').bind('default').first();
+      return json({
+        linksJson: (sqlRow && sqlRow.linksJson) || null,
+        updatedBy: sqlRow ? sqlRow.updatedBy : null,
+        updatedAt: sqlRow ? sqlRow.updatedAt : null
+      });
+    }
+    if (request.method === 'PUT') {
+      if (!(await isAdminUser(env, authedUserId))) return json({ error: 'forbidden' }, 403);
+      var sqlData;
+      try { sqlData = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+      if (!sqlData || typeof sqlData.linksJson !== 'string') return json({ error: 'invalid_request' }, 400);
+      var sqlOwnerRow = await env.DB.prepare('SELECT name FROM users WHERE id = ?').bind(authedUserId).first();
+      var sqlNow = new Date().toISOString();
+      await env.DB.prepare(
+        'INSERT INTO shared_quick_links (id, linksJson, updatedBy, updatedAt) VALUES (?, ?, ?, ?) ' +
+        'ON CONFLICT(id) DO UPDATE SET linksJson = excluded.linksJson, updatedBy = excluded.updatedBy, updatedAt = excluded.updatedAt'
+      ).bind('default', sqlData.linksJson, (sqlOwnerRow && sqlOwnerRow.name) || '', sqlNow).run();
+      return json({ ok: true });
+    }
+    return json({ error: 'not_found' }, 404);
+  }
+
+  if (resource === 'participant-groups') {
+    /* 予定作成時の「参加者」欄にある一括選択ボタン（全社・営業部・業務部等）に加え、
+     * ユーザーが自由に名前とメンバーを決めて追加できる独自のグループタブ。
+     * shared-quick-links と同じ考え方で、全員が同じ内容を見る共通1件のマスタ
+     * （id='default'）として配列をまるごとJSONで保存する。承認フローのような
+     * 重要な設定ではなく単なる入力補助のため、閲覧・追加・削除は管理者に限らず
+     * 全員が行える（isAdminUserのチェックをあえて行わない）。 */
+    if (request.method === 'GET') {
+      var pgRow = await env.DB.prepare('SELECT * FROM participant_groups WHERE id = ?').bind('default').first();
+      return json({
+        groupsJson: (pgRow && pgRow.groupsJson) || null,
+        updatedBy: pgRow ? pgRow.updatedBy : null,
+        updatedAt: pgRow ? pgRow.updatedAt : null
+      });
+    }
+    if (request.method === 'PUT') {
+      var pgData;
+      try { pgData = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+      if (!pgData || typeof pgData.groupsJson !== 'string') return json({ error: 'invalid_request' }, 400);
+      var pgOwnerRow = await env.DB.prepare('SELECT name FROM users WHERE id = ?').bind(authedUserId).first();
+      var pgNow = new Date().toISOString();
+      await env.DB.prepare(
+        'INSERT INTO participant_groups (id, groupsJson, updatedBy, updatedAt) VALUES (?, ?, ?, ?) ' +
+        'ON CONFLICT(id) DO UPDATE SET groupsJson = excluded.groupsJson, updatedBy = excluded.updatedBy, updatedAt = excluded.updatedAt'
+      ).bind('default', pgData.groupsJson, (pgOwnerRow && pgOwnerRow.name) || '', pgNow).run();
+      return json({ ok: true });
+    }
+    return json({ error: 'not_found' }, 404);
+  }
+
+  if (resource === 'financial-institutions') {
+    /* 金融機関情報：各金融機関の融資条件を比較できる表。shared-quick-links と
+     * 同じ考え方で、全員が同じ内容を見る共通1件のマスタ（id='default'）として
+     * JSONをまるごと保存する。閲覧は全員可能だが、保存（PUT）は管理者のみ
+     * （ここでroleを確認する）。 */
+    if (request.method === 'GET') {
+      var finRow = await env.DB.prepare('SELECT * FROM financial_institutions WHERE id = ?').bind('default').first();
+      return json({
+        dataJson: (finRow && finRow.dataJson) || null,
+        updatedBy: finRow ? finRow.updatedBy : null,
+        updatedAt: finRow ? finRow.updatedAt : null
+      });
+    }
+    if (request.method === 'PUT') {
+      if (!(await isAdminUser(env, authedUserId))) return json({ error: 'forbidden' }, 403);
+      var finData;
+      try { finData = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+      if (!finData || typeof finData.dataJson !== 'string') return json({ error: 'invalid_request' }, 400);
+      var finOwnerRow = await env.DB.prepare('SELECT name FROM users WHERE id = ?').bind(authedUserId).first();
+      var finNow = new Date().toISOString();
+      await env.DB.prepare(
+        'INSERT INTO financial_institutions (id, dataJson, updatedBy, updatedAt) VALUES (?, ?, ?, ?) ' +
+        'ON CONFLICT(id) DO UPDATE SET dataJson = excluded.dataJson, updatedBy = excluded.updatedBy, updatedAt = excluded.updatedAt'
+      ).bind('default', finData.dataJson, (finOwnerRow && finOwnerRow.name) || '', finNow).run();
+      return json({ ok: true });
+    }
+    return json({ error: 'not_found' }, 404);
+  }
+
+  if (resource === 'spreadsheet-links') {
+    /* 共有スプレッドシート：「よく使うリンク」の「共有スプレッドシート」を
+     * 開いたときに、直接1つのシートへ飛ばず「リード用」「商談用」のように
+     * 複数の候補から選べるようにするための一覧。financial-institutions と
+     * 同じ考え方で、全員が同じ内容を見る共通1件のマスタ（id='default'）として
+     * JSONをまるごと保存する。閲覧は全員可能だが、保存（PUT）は管理者のみ
+     * （ここでroleを確認する）。 */
+    if (request.method === 'GET') {
+      var sslRow = await env.DB.prepare('SELECT * FROM shared_spreadsheet_links WHERE id = ?').bind('default').first();
+      return json({
+        dataJson: (sslRow && sslRow.dataJson) || null,
+        updatedBy: sslRow ? sslRow.updatedBy : null,
+        updatedAt: sslRow ? sslRow.updatedAt : null
+      });
+    }
+    if (request.method === 'PUT') {
+      if (!(await isAdminUser(env, authedUserId))) return json({ error: 'forbidden' }, 403);
+      var sslData;
+      try { sslData = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+      if (!sslData || typeof sslData.dataJson !== 'string') return json({ error: 'invalid_request' }, 400);
+      var sslOwnerRow = await env.DB.prepare('SELECT name FROM users WHERE id = ?').bind(authedUserId).first();
+      var sslNow = new Date().toISOString();
+      await env.DB.prepare(
+        'INSERT INTO shared_spreadsheet_links (id, dataJson, updatedBy, updatedAt) VALUES (?, ?, ?, ?) ' +
+        'ON CONFLICT(id) DO UPDATE SET dataJson = excluded.dataJson, updatedBy = excluded.updatedBy, updatedAt = excluded.updatedAt'
+      ).bind('default', sslData.dataJson, (sslOwnerRow && sslOwnerRow.name) || '', sslNow).run();
+      return json({ ok: true });
+    }
+    return json({ error: 'not_found' }, 404);
+  }
+
+  if (resource === 'wiki-folders') {
+    /* 社内Wiki：フォルダの作成・削除は管理者のみ（ここでroleを確認する）。
+     * 一覧の閲覧は全員可能。 */
+    if (request.method === 'GET' && !id) {
+      var wfolResult = await env.DB.prepare('SELECT * FROM wiki_folders ORDER BY name ASC').all();
+      return json(wfolResult.results || []);
+    }
+    if (request.method === 'POST' && !id) {
+      if (!(await isAdminUser(env, authedUserId))) return json({ error: 'forbidden' }, 403);
+      var wfolData;
+      try { wfolData = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+      var wfolName = wfolData && String(wfolData.name || '').trim();
+      if (!wfolName) return json({ error: 'invalid_request' }, 400);
+      var wfolOwnerRow = await env.DB.prepare('SELECT name FROM users WHERE id = ?').bind(authedUserId).first();
+      var wfolNewId = crypto.randomUUID();
+      var wfolNow = new Date().toISOString();
+      await env.DB.prepare(
+        'INSERT INTO wiki_folders (id, name, createdBy, createdByName, createdAt) VALUES (?, ?, ?, ?, ?)'
+      ).bind(wfolNewId, wfolName, authedUserId, (wfolOwnerRow && wfolOwnerRow.name) || '', wfolNow).run();
+      return json({ id: wfolNewId });
+    }
+    if (request.method === 'DELETE' && id) {
+      if (!(await isAdminUser(env, authedUserId))) return json({ error: 'forbidden' }, 403);
+      var wfolFilesResult = await env.DB.prepare('SELECT id FROM wiki_files WHERE folderId = ?').bind(id).all();
+      var wfolFiles = wfolFilesResult.results || [];
+      for (var wfolI = 0; wfolI < wfolFiles.length; wfolI++) {
+        await env.MYOSOKU_BUCKET.delete('wiki/' + wfolFiles[wfolI].id);
+      }
+      await env.DB.prepare('DELETE FROM wiki_files WHERE folderId = ?').bind(id).run();
+      await env.DB.prepare('DELETE FROM wiki_folders WHERE id = ?').bind(id).run();
+      return json({ ok: true });
+    }
+    return json({ error: 'not_found' }, 404);
+  }
+
+  if (resource === 'wiki-files') {
+    /* 社内Wiki：ファイルのアップロード・削除は管理者のみ（ここでroleを確認する）。
+     * 一覧の閲覧・ダウンロードは全員可能（ダウンロードは /files/wiki/:id 側）。 */
+    if (request.method === 'GET' && !id) {
+      var wflUrl = new URL(request.url);
+      var wflFolderId = wflUrl.searchParams.get('folderId');
+      if (!wflFolderId) return json({ error: 'invalid_request' }, 400);
+      var wflResult = await env.DB.prepare('SELECT * FROM wiki_files WHERE folderId = ? ORDER BY createdAt DESC').bind(wflFolderId).all();
+      return json(wflResult.results || []);
+    }
+    if (request.method === 'POST' && !id) {
+      if (!(await isAdminUser(env, authedUserId))) return json({ error: 'forbidden' }, 403);
+      var wflForm;
+      try { wflForm = await request.formData(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+      var wflFile = wflForm.get('file');
+      var wflFolderIdPost = wflForm.get('folderId');
+      if (!wflFile || typeof wflFile.arrayBuffer !== 'function') return json({ error: 'no_file' }, 400);
+      if (!wflFolderIdPost) return json({ error: 'invalid_request' }, 400);
+      var wflFolderRow = await env.DB.prepare('SELECT id FROM wiki_folders WHERE id = ?').bind(wflFolderIdPost).first();
+      if (!wflFolderRow) return json({ error: 'folder_not_found' }, 404);
+      var wflOwnerRow = await env.DB.prepare('SELECT name FROM users WHERE id = ?').bind(authedUserId).first();
+      var wflNewId = crypto.randomUUID();
+      var wflContentType = wflFile.type || 'application/octet-stream';
+      await env.MYOSOKU_BUCKET.put('wiki/' + wflNewId, wflFile.stream(), {
+        httpMetadata: { contentType: wflContentType }
+      });
+      var wflNow = new Date().toISOString();
+      await env.DB.prepare(
+        'INSERT INTO wiki_files (id, folderId, fileName, size, contentType, uploadedBy, uploadedByName, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+      ).bind(wflNewId, wflFolderIdPost, wflFile.name || 'ファイル', wflFile.size || 0, wflContentType, authedUserId, (wflOwnerRow && wflOwnerRow.name) || '', wflNow).run();
+      return json({ id: wflNewId });
+    }
+    if (request.method === 'DELETE' && id) {
+      if (!(await isAdminUser(env, authedUserId))) return json({ error: 'forbidden' }, 403);
+      await env.MYOSOKU_BUCKET.delete('wiki/' + id);
+      await env.DB.prepare('DELETE FROM wiki_files WHERE id = ?').bind(id).run();
+      return json({ ok: true });
+    }
+    return json({ error: 'not_found' }, 404);
+  }
+
+  if (resource === 'calendar') {
+    if (request.method === 'GET' && !id) {
+      var calUrl = new URL(request.url);
+      /* viewUserId: 他の同僚（Googleカレンダー連携済みの人のみ）の予定を見る場合に指定。
+       * 未指定の場合はログイン本人の予定を表示する。 */
+      var viewUserId = calUrl.searchParams.get('viewUserId') || authedUserId;
+      var calUser = await env.DB.prepare(
+        'SELECT id, name, googleAccessToken, googleRefreshToken, googleTokenExpiry, googleEmail FROM users WHERE id = ?'
+      ).bind(viewUserId).first();
+      if (!calUser || !calUser.googleRefreshToken) {
+        return json({ connected: false, viewingUserId: viewUserId, isSelf: viewUserId === authedUserId });
+      }
+      var calAccessToken = await getValidGoogleAccessToken(env, calUser);
+      if (!calAccessToken) {
+        return json({ connected: false, viewingUserId: viewUserId, isSelf: viewUserId === authedUserId, error: 'token_error' });
+      }
+      var timeMin = calUrl.searchParams.get('timeMin');
+      var timeMax = calUrl.searchParams.get('timeMax');
+      if (!timeMin || !timeMax) {
+        var nowForRange = new Date();
+        var firstOfMonth = new Date(nowForRange.getFullYear(), nowForRange.getMonth(), 1);
+        var firstOfNextMonth = new Date(nowForRange.getFullYear(), nowForRange.getMonth() + 1, 1);
+        timeMin = firstOfMonth.toISOString();
+        timeMax = firstOfNextMonth.toISOString();
+      }
+      var calParams = new URLSearchParams({
+        timeMin: timeMin, timeMax: timeMax, singleEvents: 'true', orderBy: 'startTime', maxResults: '250'
+      });
+      /* 1回の取得では最大250件までしか返らないため、nextPageToken を使って
+       * 全ページを取り切る（以前は1ページ目だけを見ており、月内に251件以上の
+       * 予定があるとGoogle側に実在する予定まで「無い」と誤判定し、下の
+       * 突き合わせ処理でポータル側の予定を誤って削除する原因になっていた）。
+       * 全ページの取得が成功した場合のみ primaryFetchComplete を true にし、
+       * 削除の判定（突き合わせ）はこれが true のときだけ行う。 */
+      var primaryItems = [];
+      var primaryFetchComplete = true;
+      var primaryPageToken = null;
+      var primaryPageCount = 0;
+      try {
+        do {
+          var pageParams = new URLSearchParams(calParams);
+          if (primaryPageToken) pageParams.set('pageToken', primaryPageToken);
+          var evRes = await fetch('https://www.googleapis.com/calendar/v3/calendars/primary/events?' + pageParams.toString(), {
+            headers: { Authorization: 'Bearer ' + calAccessToken }
+          });
+          if (!evRes.ok) { primaryFetchComplete = false; break; }
+          var evPage = await evRes.json();
+          primaryItems = primaryItems.concat(evPage.items || []);
+          primaryPageToken = evPage.nextPageToken || null;
+          primaryPageCount++;
+          /* 1回の表示につき最大2500件（250件×10ページ）まで。通常の利用では
+           * まず到達しない上限であり、万一到達した場合は「全件取得できた」とは
+           * 言い切れないため、安全側に倒して未完了として扱う（削除は行わない）。 */
+          if (primaryPageToken && primaryPageCount >= 10) { primaryFetchComplete = false; break; }
+        } while (primaryPageToken);
+      } catch (e) {
+        return json({ connected: true, email: calUser.googleEmail, events: [], viewingUserId: viewUserId, viewingUserName: calUser.name, isSelf: viewUserId === authedUserId, error: 'fetch_failed' });
+      }
+      if (!primaryItems.length && !primaryFetchComplete) {
+        return json({ connected: true, email: calUser.googleEmail, events: [], viewingUserId: viewUserId, viewingUserName: calUser.name, isSelf: viewUserId === authedUserId, error: 'fetch_failed' });
+      }
+      var evData = { items: primaryItems };
+      var events = (evData.items || []).map(function (ev) {
+        return {
+          id: ev.id,
+          title: ev.summary || '（無題の予定）',
+          start: (ev.start && (ev.start.dateTime || ev.start.date)) || null,
+          end: (ev.end && (ev.end.dateTime || ev.end.date)) || null,
+          allDay: !!(ev.start && ev.start.date && !ev.start.dateTime)
+        };
+      });
+      /* 「primary」カレンダー以外（本人がGoogle側で追加した別のカレンダー、
+       * 共有カレンダー等）に登録した予定は、今までここで取得していなかったため
+       * ポータル側に反映されなかった。ポータル作成分の突き合わせ（上の
+       * reconcile処理）はprimaryだけで十分だが、表示用の取得はその人の
+       * カレンダー一覧すべてを対象にする（取得できなかったものは無視して
+       * 続行し、件数が多すぎる場合は先頭10件までに留める）。
+       *
+       * ただし、これは自分自身の表示（viewUserId省略、または本人）の時だけ行う。
+       * 同僚の予定を「常時表示」等で閲覧する場合（viewUserId !== authedUserId）は
+       * primaryカレンダー（会社の勤務予定として連携している分）だけに留め、
+       * その人がGoogleアカウントに追加している他の個人的なカレンダー（私用の
+       * 予定等）まで同僚に見えてしまわないようにする。 */
+      if (viewUserId === authedUserId) try {
+        var calListRes = await fetch('https://www.googleapis.com/calendar/v3/users/me/calendarList?maxResults=50', {
+          headers: { Authorization: 'Bearer ' + calAccessToken }
+        });
+        if (calListRes.ok) {
+          var calListData = await calListRes.json();
+          var otherCalendars = (calListData.items || [])
+            .filter(function (c) { return !c.primary && c.id && c.selected !== false; })
+            .slice(0, 10);
+          for (var ci = 0; ci < otherCalendars.length; ci++) {
+            try {
+              var otherCalId = otherCalendars[ci].id;
+              var otherEvRes = await fetch(
+                'https://www.googleapis.com/calendar/v3/calendars/' + encodeURIComponent(otherCalId) + '/events?' + calParams.toString(),
+                { headers: { Authorization: 'Bearer ' + calAccessToken } }
+              );
+              if (!otherEvRes.ok) continue;
+              var otherEvData = await otherEvRes.json();
+              (otherEvData.items || []).forEach(function (ev) {
+                events.push({
+                  id: ev.id,
+                  title: ev.summary || '（無題の予定）',
+                  start: (ev.start && (ev.start.dateTime || ev.start.date)) || null,
+                  end: (ev.end && (ev.end.dateTime || ev.end.date)) || null,
+                  allDay: !!(ev.start && ev.start.date && !ev.start.dateTime)
+                });
+              });
+            } catch (e) { /* 1カレンダー分の失敗は無視して他を続行 */ }
+          }
+        }
+      } catch (e) { /* カレンダー一覧の取得に失敗してもprimary分の表示は継続する */ }
+      /* Googleカレンダー側で直接削除・変更された予定を検知し、ポータル側にも
+       * 反映する（突き合わせ方式）。このカレンダーの持ち主（viewUserId）が
+       * ポータルで作成し、かつGoogleカレンダーに反映済み（googleEventId）の
+       * 予定について、表示中の期間でGoogle側の一覧に見当たらないものは
+       * Google側で削除されたと判断してポータル側からも削除し、見つかった
+       * ものは件名・日時・終日・場所・メモをGoogle側の内容で上書きする
+       * （参加者欄はポータル側の管理のままとし、Google側の出席者からは
+       * 反映しない）。この月を誰かが開いたタイミングでのみ反映されるため、
+       * 即時ではない点に注意（Webhook等は未実装）。
+       *
+       * 削除の判定対象（reconcileFrom〜reconcileTo）は、実際にGoogleへ問い合わせた
+       * 期間（timeMin〜timeMax）と必ず一致させる。以前はこれより前後1日ずつ
+       * 広く取っていたため、その余白の1日にある正常な予定まで「Google側に
+       * 見当たらない＝削除された」と誤判定し、ポータル側の予定が消えてしまう
+       * 不具合があった。timeMaxはGoogle API上は排他的（その瞬間ちょうどは含まない）
+       * ため、reconcileToも同様に排他的（eventDate < reconcileTo）として扱う。
+       * また、全ページの取得が完了できなかった場合（primaryFetchComplete が false）は
+       * 「見当たらない＝削除された」と判定する材料が不完全なため、削除は一切行わず
+       * 上書き更新のみ行う（取得できたページの中で見つかった予定は、更新しても安全）。
+       *
+       * さらに、この突き合わせ（ポータル側データの上書き・削除）は本人がこの
+       * カレンダーを開いた時だけ行う。以前は同僚が「常時表示」等でこの人の
+       * 予定を閲覧しただけで、閲覧者には何の表示も変化がないまま本人の
+       * ポータル予定が書き換わる／削除されることがあった（閲覧という読み取り
+       * 操作のはずが、見られる側のデータに副作用を起こしていた）。 */
+      if (viewUserId === authedUserId) try {
+        var googleEventById = {};
+        (evData.items || []).forEach(function (gev) { googleEventById[gev.id] = gev; });
+        var reconcileFrom = new Date(timeMin).toISOString().slice(0, 10);
+        var reconcileTo = new Date(timeMax).toISOString().slice(0, 10);
+        var syncedRowsResult = await env.DB.prepare(
+          'SELECT id, title, eventDate, startTime, endTime, allDay, location, memo, googleEventId FROM portal_events WHERE creatorId = ? AND googleEventId IS NOT NULL AND eventDate >= ? AND eventDate < ?'
+        ).bind(viewUserId, reconcileFrom, reconcileTo).all();
+        var syncedRows = (syncedRowsResult && syncedRowsResult.results) || [];
+        for (var reconcileI = 0; reconcileI < syncedRows.length; reconcileI++) {
+          var reconcileRow = syncedRows[reconcileI];
+          var gev = googleEventById[reconcileRow.googleEventId];
+          if (!gev) {
+            if (primaryFetchComplete) {
+              await env.DB.prepare('DELETE FROM portal_events WHERE id = ?').bind(reconcileRow.id).run();
+            }
+            continue;
+          }
+          var gAllDay = !!(gev.start && gev.start.date && !gev.start.dateTime);
+          var gEventDate = null, gStartTime = null, gEndTime = null;
+          if (gAllDay) {
+            gEventDate = gev.start.date;
+          } else {
+            var gStartRaw = gev.start && gev.start.dateTime;
+            var gEndRaw = gev.end && gev.end.dateTime;
+            if (gStartRaw) { gEventDate = gStartRaw.slice(0, 10); gStartTime = gStartRaw.slice(11, 16); }
+            if (gEndRaw) { gEndTime = gEndRaw.slice(11, 16); }
+          }
+          if (!gEventDate) continue; // 日時が取得できない場合は上書きしない
+          var gTitle = gev.summary || '（無題の予定）';
+          var gLocation = gev.location || '';
+          var gMemo = gev.description || '';
+          var changed = reconcileRow.title !== gTitle || reconcileRow.eventDate !== gEventDate ||
+            reconcileRow.startTime !== gStartTime || reconcileRow.endTime !== gEndTime ||
+            !!reconcileRow.allDay !== gAllDay || (reconcileRow.location || '') !== gLocation ||
+            (reconcileRow.memo || '') !== gMemo;
+          if (changed) {
+            await env.DB.prepare(
+              'UPDATE portal_events SET title = ?, eventDate = ?, startTime = ?, endTime = ?, allDay = ?, location = ?, memo = ?, updatedAt = ? WHERE id = ?'
+            ).bind(gTitle, gEventDate, gStartTime, gEndTime, gAllDay ? 1 : 0, gLocation, gMemo, new Date().toISOString(), reconcileRow.id).run();
+          }
+        }
+      } catch (e) { /* 突き合わせに失敗しても予定取得自体は継続する */ }
+      return json({ connected: true, email: calUser.googleEmail, events: events, viewingUserId: viewUserId, viewingUserName: calUser.name, isSelf: viewUserId === authedUserId });
+    }
+    if (request.method === 'DELETE' && !id) {
+      await env.DB.prepare(
+        'UPDATE users SET googleAccessToken = NULL, googleRefreshToken = NULL, googleTokenExpiry = NULL, googleEmail = NULL, googleConnectedAt = NULL WHERE id = ?'
+      ).bind(authedUserId).run();
+      return json({ ok: true });
+    }
+    return json({ error: 'not_found' }, 404);
+  }
+
+  if (resource === 'portal-events') {
+    /* ---- ポータル内の予定（複数人参加OK） ----
+     * 表示できるのは、自分が作成者の予定／自分が参加者に指定された予定／
+     * 「表示する人を選択」（calendarWatchIds）でその作成者をオンにしている場合
+     * のみ（Googleカレンダーの「表示する人」と同じ基準で揃える）。
+     * ただし作成者・参加者以外（＝「表示する人を選択」で見えているだけの人）に対し、
+     * isPrivate（非公開）な予定は「いつ・何時から予定があるか」だけを見せ、
+     * 件名・場所・メモ等の内容は見せない（件名は「予定あり」に差し替える）。
+     * 編集・削除は作成者本人のみ、参加者欄はGoogleカレンダー招待の宛先選択用。
+     * 作成者が書き込み権限付きでGoogleカレンダーと連携済みの場合、作成者本人の
+     * 実際のGoogleカレンダーにも反映し、参加者にはGoogle側からカレンダー
+     * 招待メールが送られる（googleEventId列で紐づくGoogle側イベントを追跡）。 */
+    if (request.method === 'GET' && !id) {
+      var peUrl = new URL(request.url);
+      var peFrom = peUrl.searchParams.get('from'); // YYYY-MM-DD
+      var peTo = peUrl.searchParams.get('to');
+      var peViewerRow = await env.DB.prepare('SELECT calendarWatchIds FROM users WHERE id = ?').bind(authedUserId).first();
+      var peWatchIds = [];
+      try {
+        var peParsedWatch = JSON.parse((peViewerRow && peViewerRow.calendarWatchIds) || '[]');
+        if (Array.isArray(peParsedWatch)) peWatchIds = peParsedWatch;
+      } catch (e) { peWatchIds = []; }
+      var peListResult = await env.DB.prepare('SELECT * FROM portal_events ORDER BY eventDate, startTime').all();
+      var peRows = (peListResult.results || []).map(parsePortalEventRow).map(function (ev) {
+        var isOwnerOrInvited = ev.creatorId === authedUserId || ev.participants.some(function (p) { return p.id === authedUserId; });
+        if (isOwnerOrInvited) { ev.isRedacted = false; return ev; }
+        if (peWatchIds.indexOf(ev.creatorId) === -1) return null; // 表示対象外
+        if (!ev.isPrivate) { ev.isRedacted = false; return ev; }
+        /* 非公開：いつ予定があるかだけ分かるように、内容は「予定あり」に差し替える */
+        return {
+          id: ev.id, eventDate: ev.eventDate, startTime: ev.startTime, endTime: ev.endTime, allDay: ev.allDay,
+          title: '予定あり', location: '', memo: '', tag: null,
+          creatorId: ev.creatorId, creatorName: ev.creatorName,
+          participants: [], isPrivate: true, isRedacted: true,
+          googleEventId: null, googleSynced: false,
+          createdAt: ev.createdAt, updatedAt: ev.updatedAt
+        };
+      }).filter(Boolean);
+      if (peFrom) peRows = peRows.filter(function (ev) { return ev.eventDate >= peFrom; });
+      if (peTo) peRows = peRows.filter(function (ev) { return ev.eventDate <= peTo; });
+      return json(peRows);
+    }
+    if (request.method === 'POST' && !id) {
+      var peCreateData;
+      try { peCreateData = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+      if (!peCreateData || !peCreateData.title || !peCreateData.eventDate) {
+        return json({ error: 'invalid_request' }, 400);
+      }
+      var peExpanded = expandPortalEventDates(peCreateData);
+      if (peExpanded.error) {
+        return json({ error: peExpanded.error, maxCount: PORTAL_EVENT_SERIES_MAX_COUNT }, 400);
+      }
+      var peDates = peExpanded.dates;
+      var peSeriesId = peDates.length > 1 ? crypto.randomUUID() : null;
+      var peNow = new Date().toISOString();
+
+      /* 参加者・氏名はどの日程でも共通なので、日程の件数ぶん繰り返さず1回だけ調べる
+       * （件数が多いシリーズ登録でサブリクエスト数が膨らまないようにするため）。 */
+      var peParticipantIds = Array.isArray(peCreateData.participantIds) ? peCreateData.participantIds.filter(Boolean) : [];
+      if (peParticipantIds.indexOf(authedUserId) === -1) peParticipantIds.push(authedUserId);
+      var peUniqueIds = peParticipantIds.filter(function (v, i, arr) { return arr.indexOf(v) === i; });
+      var peNamesById = await lookupUserNames(env, peUniqueIds);
+      var peParticipants = peUniqueIds.map(function (pid) { return { id: pid, name: peNamesById[pid] || '' }; });
+      var peParticipantsJson = JSON.stringify(peParticipants);
+
+      var peCols = ['id', 'title', 'eventDate', 'startTime', 'endTime', 'allDay', 'location', 'memo', 'isPrivate', 'tag', 'seriesId',
+        'creatorId', 'creatorName', 'participantsJson', 'createdAt', 'updatedAt'];
+      var peInsertSql = 'INSERT INTO portal_events (' + peCols.join(', ') + ') VALUES (' + peCols.map(function () { return '?'; }).join(', ') + ')';
+      var peRows = peDates.map(function (eventDate) {
+        return {
+          id: crypto.randomUUID(),
+          title: peCreateData.title || '',
+          eventDate: eventDate,
+          startTime: peCreateData.allDay ? null : (peCreateData.startTime || null),
+          endTime: peCreateData.allDay ? null : (peCreateData.endTime || null),
+          allDay: !!peCreateData.allDay,
+          location: peCreateData.location || '',
+          memo: peCreateData.memo || '',
+          isPrivate: !!peCreateData.isPrivate,
+          tag: peCreateData.tag || null
+        };
+      });
+
+      /* 日程ぶんのINSERTは1件ずつではなく、1回のバッチにまとめて送る
+       * （件数が多いシリーズ登録でサブリクエスト数が膨らまないようにするため）。 */
+      var peInsertStmts = peRows.map(function (row) {
+        return env.DB.prepare(peInsertSql).bind(
+          row.id, row.title, row.eventDate, row.startTime, row.endTime, row.allDay ? 1 : 0,
+          row.location, row.memo, row.isPrivate ? 1 : 0, row.tag, peSeriesId,
+          authedUserId, peNamesById[authedUserId] || '', peParticipantsJson, peNow, peNow
+        );
+      });
+      await env.DB.batch(peInsertStmts);
+
+      var peCreatedIds = peRows.map(function (row) { return row.id; });
+      var peAnyUnsynced = false;
+
+      /* 非公開の予定は、本人の実際のGoogleカレンダーには反映しない。
+       * 反映すると「表示する人を選択」で本人のGoogleカレンダーを見ている人に
+       * 件名等の内容がそのまま見えてしまい、非公開の意味が無くなるため。
+       * 参加者（自分以外）のメールアドレスもどの日程でも共通なので、1回だけ調べる。 */
+      var peSyncRows = peRows.filter(function (row) { return !row.isPrivate; });
+      if (peSyncRows.length) {
+        var peEmails = await lookupUserEmails(env, peParticipants.map(function (p) { return p.id; }).filter(function (pid) { return pid !== authedUserId; }));
+        var peGoogleUpdateStmts = [];
+        for (var peSI = 0; peSI < peSyncRows.length; peSI++) {
+          var peSyncRow = peSyncRows[peSI];
+          var peSyncResult = await syncPortalEventToGoogle(env, 'create', {
+            creatorId: authedUserId, title: peSyncRow.title, eventDate: peSyncRow.eventDate,
+            startTime: peSyncRow.startTime, endTime: peSyncRow.endTime, allDay: peSyncRow.allDay,
+            location: peSyncRow.location, memo: peSyncRow.memo
+          }, peEmails);
+          if (peSyncResult.googleEventId) {
+            peGoogleUpdateStmts.push(env.DB.prepare('UPDATE portal_events SET googleEventId = ? WHERE id = ?').bind(peSyncResult.googleEventId, peSyncRow.id));
+          }
+          if (!peSyncResult.synced) peAnyUnsynced = true;
+        }
+        /* googleEventIdの反映も、1件ずつではなく1回のバッチにまとめて送る。 */
+        if (peGoogleUpdateStmts.length) {
+          await env.DB.batch(peGoogleUpdateStmts);
+        }
+      }
+      return json({
+        id: peCreatedIds[0], ids: peCreatedIds, count: peCreatedIds.length, seriesId: peSeriesId,
+        googleSynced: !peAnyUnsynced
+      });
+    }
+    if (request.method === 'PUT' && id) {
+      var peExisting = await env.DB.prepare('SELECT creatorId FROM portal_events WHERE id = ?').bind(id).first();
+      if (!peExisting) return json({ error: 'not_found' }, 404);
+      if (peExisting.creatorId !== authedUserId) return json({ error: 'forbidden' }, 403);
+      var peUpdateData;
+      try { peUpdateData = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+      if (!peUpdateData || !peUpdateData.title || !peUpdateData.eventDate) {
+        return json({ error: 'invalid_request' }, 400);
+      }
+      await updatePortalEvent(env, id, peUpdateData, authedUserId);
+      var updatedRow = parsePortalEventRow(await env.DB.prepare('SELECT * FROM portal_events WHERE id = ?').bind(id).first());
+      /* 非公開に変更された場合：すでにGoogle側へ反映済みなら削除して追従させ、
+       * 以後はGoogleカレンダーには反映しない（内容が漏れないようにするため）。 */
+      if (updatedRow.isPrivate) {
+        if (updatedRow.googleEventId) {
+          await syncPortalEventToGoogle(env, 'delete', updatedRow, []);
+          await env.DB.prepare('UPDATE portal_events SET googleEventId = NULL WHERE id = ?').bind(id).run();
+        }
+        return json({ id: id, googleSynced: false });
+      }
+      var updateEmails = await lookupUserEmails(env, updatedRow.participants.map(function (p) { return p.id; }).filter(function (pid) { return pid !== authedUserId; }));
+      var updateSync = await syncPortalEventToGoogle(env, 'update', updatedRow, updateEmails);
+      if (updateSync.googleEventId !== updatedRow.googleEventId) {
+        await env.DB.prepare('UPDATE portal_events SET googleEventId = ? WHERE id = ?').bind(updateSync.googleEventId, id).run();
+      }
+      return json({ id: id, googleSynced: updateSync.synced });
+    }
+    if (request.method === 'DELETE' && id) {
+      var peDelRow = await env.DB.prepare('SELECT * FROM portal_events WHERE id = ?').bind(id).first();
+      if (!peDelRow) return json({ error: 'not_found' }, 404);
+      if (peDelRow.creatorId !== authedUserId) return json({ error: 'forbidden' }, 403);
+      var peDelUrl = new URL(request.url);
+      var peDeleteScope = peDelUrl.searchParams.get('scope');
+      if (peDeleteScope === 'series' && peDelRow.seriesId) {
+        /* 「このシリーズをすべて削除」：同じseriesIdを持つ、自分が作成者の予定を
+         * まとめて削除する（他人の予定が混ざることはないはずだが、creatorIdも
+         * 念のため条件に含める）。 */
+        var peSeriesRows = await env.DB.prepare(
+          'SELECT * FROM portal_events WHERE seriesId = ? AND creatorId = ?'
+        ).bind(peDelRow.seriesId, authedUserId).all();
+        var peSeriesList = peSeriesRows.results || [];
+        for (var peSI = 0; peSI < peSeriesList.length; peSI++) {
+          await syncPortalEventToGoogle(env, 'delete', peSeriesList[peSI], []);
+        }
+        await env.DB.prepare('DELETE FROM portal_events WHERE seriesId = ? AND creatorId = ?')
+          .bind(peDelRow.seriesId, authedUserId).run();
+        return json({ ok: true, deletedCount: peSeriesList.length });
+      }
+      await syncPortalEventToGoogle(env, 'delete', peDelRow, []);
+      await env.DB.prepare('DELETE FROM portal_events WHERE id = ?').bind(id).run();
+      return json({ ok: true });
+    }
+    return json({ error: 'not_found' }, 404);
+  }
+
+  if (resource === 'upload' && request.method === 'POST') {
+    var form;
+    try { form = await request.formData(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+    var file = form.get('file');
+    if (!file || typeof file.arrayBuffer !== 'function') return json({ error: 'no_file' }, 400);
+    if (file.type && file.type !== 'application/pdf') return json({ error: 'not_pdf' }, 400);
+    var fileId = crypto.randomUUID();
+    await env.MYOSOKU_BUCKET.put(fileId, file.stream(), {
+      httpMetadata: { contentType: 'application/pdf' }
+    });
+    return json({ id: fileId });
+  }
+
+  return json({ error: 'not_found' }, 404);
+}
+
+async function serveFile(pathname, env) {
+  if (pathname.indexOf('/files/wfreq/') === 0) {
+    var wfFileReqId = decodeURIComponent(pathname.slice('/files/wfreq/'.length));
+    var wfFileObj = await env.MYOSOKU_BUCKET.get('wfreq/' + wfFileReqId);
+    if (!wfFileObj) return new Response('Not found', { status: 404 });
+    var wfFileHeaders = new Headers();
+    wfFileObj.writeHttpMetadata(wfFileHeaders);
+    if (!wfFileHeaders.get('Content-Type')) wfFileHeaders.set('Content-Type', 'application/octet-stream');
+    var wfFileName = (wfFileObj.customMetadata && wfFileObj.customMetadata.fileName) || 'file';
+    wfFileHeaders.set('Content-Disposition', 'inline; filename="' + encodeURIComponent(wfFileName) + '"');
+    wfFileHeaders.set('Cache-Control', 'private, max-age=0, must-revalidate');
+    return new Response(wfFileObj.body, { headers: wfFileHeaders });
+  }
+  if (pathname.indexOf('/files/taskfile/') === 0) {
+    var taskFileReqId = decodeURIComponent(pathname.slice('/files/taskfile/'.length));
+    var taskFileObj = await env.MYOSOKU_BUCKET.get('taskfile/' + taskFileReqId);
+    if (!taskFileObj) return new Response('Not found', { status: 404 });
+    var taskFileHeaders = new Headers();
+    taskFileObj.writeHttpMetadata(taskFileHeaders);
+    if (!taskFileHeaders.get('Content-Type')) taskFileHeaders.set('Content-Type', 'application/octet-stream');
+    var taskFileName = (taskFileObj.customMetadata && taskFileObj.customMetadata.fileName) || 'file';
+    taskFileHeaders.set('Content-Disposition', 'inline; filename="' + encodeURIComponent(taskFileName) + '"');
+    taskFileHeaders.set('Cache-Control', 'private, max-age=0, must-revalidate');
+    return new Response(taskFileObj.body, { headers: taskFileHeaders });
+  }
+  if (pathname.indexOf('/files/wiki/') === 0) {
+    var wikiFileId = decodeURIComponent(pathname.slice('/files/wiki/'.length));
+    var wikiRow = await env.DB.prepare('SELECT * FROM wiki_files WHERE id = ?').bind(wikiFileId).first();
+    if (!wikiRow) return new Response('Not found', { status: 404 });
+    var wikiObj = await env.MYOSOKU_BUCKET.get('wiki/' + wikiFileId);
+    if (!wikiObj) return new Response('Not found', { status: 404 });
+    var wikiHeaders = new Headers();
+    wikiObj.writeHttpMetadata(wikiHeaders);
+    if (!wikiHeaders.get('Content-Type')) wikiHeaders.set('Content-Type', wikiRow.contentType || 'application/octet-stream');
+    wikiHeaders.set('Content-Disposition', 'inline; filename="' + encodeURIComponent(wikiRow.fileName || 'file') + '"');
+    wikiHeaders.set('Cache-Control', 'private, max-age=0, must-revalidate');
+    return new Response(wikiObj.body, { headers: wikiHeaders });
+  }
+  var id = decodeURIComponent(pathname.split('/').pop());
+  var obj = await env.MYOSOKU_BUCKET.get(id);
+  if (!obj) return new Response('Not found', { status: 404 });
+  var headers = new Headers();
+  obj.writeHttpMetadata(headers);
+  headers.set('Content-Type', 'application/pdf');
+  headers.set('Cache-Control', 'private, max-age=0, must-revalidate');
+  return new Response(obj.body, { headers: headers });
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    var url = new URL(request.url);
+    var pathname = url.pathname;
+
+    if (pathname === '/api/login' && request.method === 'POST') {
+      return handleLogin(request, env);
+    }
+    if (pathname === '/api/logout' && request.method === 'POST') {
+      return handleLogout();
+    }
+    if (pathname === '/api/auth/users' && request.method === 'GET') {
+      return handleAuthUsersList(env);
+    }
+    if (pathname === '/api/auth/set-password' && request.method === 'POST') {
+      return handleSetPassword(request, env);
+    }
+    if (pathname === '/api/auth/google/callback' && request.method === 'GET') {
+      return handleGoogleAuthCallback(request, env);
+    }
+
+    var authed = await isAuthed(request, env);
+
+    if (pathname === '/api/auth/google/start' && request.method === 'GET') {
+      if (!authed) return Response.redirect(new URL('/', request.url).toString(), 302);
+      return handleGoogleAuthStart(request, env, authed);
+    }
+
+    if (pathname.startsWith('/api/')) {
+      if (!authed) return json({ error: 'unauthorized' }, 401);
+      return handleApi(pathname, request, env, authed);
+    }
+
+    if (pathname.startsWith('/files/')) {
+      if (!authed) return new Response('Unauthorized', { status: 401 });
+      return serveFile(pathname, env);
+    }
+
+    // ページ本体のルーティング（未ログインなら常にログインページを返す）。
+    // ただし画像などの実ファイルが public/ に存在する場合は、ログイン状態に
+    // 関わらずそのファイルをそのまま返す（index.html/login.htmlへの
+    // 強制書き換えで画像が壊れて見えてしまうのを防ぐ）。
+    if (!authed) {
+      if (pathname !== '/' && pathname !== '/index.html' && pathname !== '/login.html') {
+        var staticResp = await env.ASSETS.fetch(request);
+        if (staticResp.status !== 404) return staticResp;
+      }
+      return env.ASSETS.fetch(new Request(new URL('/login.html', request.url), request));
+    }
+    if (pathname === '/login.html') {
+      return Response.redirect(new URL('/', request.url).toString(), 302);
+    }
+    if (pathname !== '/' && pathname !== '/index.html') {
+      var staticResp2 = await env.ASSETS.fetch(request);
+      if (staticResp2.status !== 404) return staticResp2;
+    }
+    return env.ASSETS.fetch(new Request(new URL('/index.html', request.url), request));
+  }
+};

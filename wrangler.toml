@@ -1,0 +1,27 @@
+name = "eight-familia-portal"
+main = "src/index.js"
+compatibility_date = "2026-09-01"
+# プッシュ通知（web-pushパッケージ）がNode.jsのcrypto等を使うため有効化
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+# VAPID公開鍵（秘密鍵ではないため、通常の変数として保持。フロントエンドが
+# /api/push-public-key 経由でこれを取得し、プッシュ購読に使う）
+VAPID_PUBLIC_KEY = "BIN3e_3RlnXoXEWEUXQkGAem5KDkJzaHN6x9ceED2-6xilVCLTBSHErq68W_J29Pgdhq21url1M1_CkMCJq84u4"
+# VAPIDの連絡先（push送信サービスが問題発生時に連絡する先。必要に応じて変更可）
+VAPID_SUBJECT = "mailto:info@8familiar.com"
+
+[assets]
+run_worker_first = true
+html_handling = "none"
+directory = "./public"
+binding = "ASSETS"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "eight-familia-db"
+database_id = "0b74a817-e0be-4fd0-85ce-35568e68f46d"
+
+[[r2_buckets]]
+binding = "MYOSOKU_BUCKET"
+bucket_name = "eight-familia-myosoku"

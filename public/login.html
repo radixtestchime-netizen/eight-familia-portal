@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>エイトファミリア社内ポータル - ログイン</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: oklch(97.5% 0.006 85);
+    --surface: oklch(99% 0.002 90);
+    --border: oklch(89% 0.007 85);
+    --text: oklch(20% 0.015 260);
+    --text-muted: oklch(48% 0.02 260);
+    --text-faint: oklch(58% 0.015 260);
+    --accent: oklch(47% 0.15 255);
+    --accent-solid-bg: oklch(47% 0.15 255);
+    --accent-solid-text: oklch(99% 0.002 90);
+    --sun: oklch(55% 0.16 25);
+    --shadow: oklch(20% 0.015 260 / 0.08);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: oklch(18% 0.014 260);
+      --surface: oklch(23% 0.016 260);
+      --border: oklch(33% 0.018 260);
+      --text: oklch(93% 0.006 90);
+      --text-muted: oklch(70% 0.014 260);
+      --text-faint: oklch(56% 0.014 260);
+      --accent: oklch(76% 0.13 255);
+      --accent-solid-bg: oklch(76% 0.13 255);
+      --accent-solid-text: oklch(15% 0.02 260);
+      --sun: oklch(72% 0.14 25);
+      --shadow: oklch(0% 0 0 / 0.35);
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: oklch(18% 0.014 260);
+    --surface: oklch(23% 0.016 260);
+    --border: oklch(33% 0.018 260);
+    --text: oklch(93% 0.006 90);
+    --text-muted: oklch(70% 0.014 260);
+    --text-faint: oklch(56% 0.014 260);
+    --accent: oklch(76% 0.13 255);
+    --accent-solid-bg: oklch(76% 0.13 255);
+    --accent-solid-text: oklch(15% 0.02 260);
+    --sun: oklch(72% 0.14 25);
+    --shadow: oklch(0% 0 0 / 0.35);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; height: 100%; }
+  body {
+    font-family: 'Noto Sans JP', system-ui, -apple-system, 'Hiragino Kaku Gothic ProN', 'Yu Gothic', sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    display: flex; align-items: center; justify-content: center;
+    padding: 40px 20px;
+  }
+  .login-card {
+    width: 380px; max-width: 100%; padding: 40px 36px;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
+    box-shadow: 0 12px 32px var(--shadow);
+    display: flex; flex-direction: column; gap: 26px;
+  }
+  .brand-mark { width: 56px; height: 56px; border-radius: 13px; background: #ffffff; border: 1px solid var(--border); display: flex; align-items: center; justify-content: center; padding: 7px; }
+  .brand-mark img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .brand-name { font-size: 17px; font-weight: 700; color: var(--text); text-align: center; }
+  .brand-sub { font-size: 11px; font-weight: 500; color: var(--text-muted); text-align: center; margin-top: 2px; letter-spacing: 0.04em; }
+  .field { display: flex; flex-direction: column; gap: 6px; }
+  .field label { font-size: 12px; font-weight: 600; color: var(--text-muted); }
+  .field input, .field select {
+    padding: 11px 13px; font-size: 13.5px; border: 1px solid var(--border);
+    border-radius: 9px; background: var(--surface); color: var(--text);
+    outline: none; width: 100%; font-family: inherit;
+  }
+  .field input:focus, .field select:focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .btn-primary {
+    padding: 12px 24px; background: var(--accent-solid-bg); color: var(--accent-solid-text);
+    border: none; border-radius: 10px; font-size: 13.5px; font-weight: 700;
+    font-family: inherit; cursor: pointer;
+  }
+  .btn-primary:hover { filter: brightness(1.06); }
+  .btn-primary:disabled { opacity: 0.6; cursor: default; }
+  .error-text { font-size: 12.5px; color: var(--sun); margin: 0; display: none; }
+  .setup-note { font-size: 11.5px; line-height: 1.6; color: var(--accent); margin: 0; display: none; background: color-mix(in oklch, var(--accent) 10%, transparent); padding: 10px 12px; border-radius: 9px; }
+  .note { font-size: 10.5px; line-height: 1.6; color: var(--text-faint); text-align: center; margin: 0; }
+
+  /* ---------- モバイル対応 ---------- */
+  @media (max-width: 480px) {
+    body { padding: 24px 14px; }
+    .login-card { padding: 28px 20px; gap: 20px; }
+    /* iOSのSafariは文字サイズが16px未満の入力欄をタップすると画面が
+       自動的に拡大されて見えづらくなるため、16px以上に統一する。 */
+    .field input, .field select { font-size: 16px; }
+  }
+</style>
+</head>
+<body>
+  <div class="login-card">
+    <div style="display:flex; flex-direction:column; align-items:center; gap:14px;">
+      <div class="brand-mark"><img src="/logo-mark.png" alt="エイトファミリアのロゴ"></div>
+      <div>
+        <div class="brand-name">エイトファミリア</div>
+        <div class="brand-sub">社内ポータル</div>
+      </div>
+    </div>
+    <div style="display:flex; flex-direction:column; gap:16px;">
+      <div class="field">
+        <label for="user-select">お名前</label>
+        <select id="user-select"><option value="">読み込み中…</option></select>
+      </div>
+
+      <p class="setup-note" id="setup-note">初めてのログインです。これから使うパスワードを設定してください。</p>
+
+      <div class="field">
+        <label for="pw-input" id="pw-input-label">パスワード</label>
+        <input id="pw-input" type="password" placeholder="••••••••">
+      </div>
+      <div class="field" id="pw-confirm-field" style="display:none;">
+        <label for="pw-confirm-input">パスワード（確認用）</label>
+        <input id="pw-confirm-input" type="password" placeholder="••••••••">
+      </div>
+
+      <p class="error-text" id="login-error"></p>
+      <button class="btn-primary" id="login-btn" type="button">ログイン</button>
+    </div>
+    <p class="note" id="login-footnote">このポータルは社内限定です。パスワードを忘れた場合は管理者にお問い合わせください。</p>
+  </div>
+<script>
+  var userSelect = document.getElementById('user-select');
+  var setupNote = document.getElementById('setup-note');
+  var pwInput = document.getElementById('pw-input');
+  var pwLabel = document.getElementById('pw-input-label');
+  var pwConfirmField = document.getElementById('pw-confirm-field');
+  var pwConfirmInput = document.getElementById('pw-confirm-input');
+  var btn = document.getElementById('login-btn');
+  var errEl = document.getElementById('login-error');
+
+  var usersById = {};
+
+  /* 管理者が発行した設定リンク（/login.html?setup=<userId>&token=<token>）
+   * 経由で開かれた場合だけ、パスワードの新規設定・再設定ができる。
+   * 以前はここをユーザー一覧からの選択だけで判定しており（＝本人確認なしで
+   * 誰でも他人のパスワードを設定できてしまう穴があった）、必ずこの
+   * トークン付きリンクを経由させることで、その穴をふさいでいる。 */
+  var setupParams = new URLSearchParams(window.location.search);
+  var setupUserId = setupParams.get('setup') || '';
+  var setupToken = setupParams.get('token') || '';
+  var isSetupLink = !!(setupUserId && setupToken);
+
+  function showError(msg) {
+    errEl.textContent = msg;
+    errEl.style.display = 'block';
+  }
+  function hideError() {
+    errEl.style.display = 'none';
+  }
+
+  function currentUserInfo() {
+    return usersById[userSelect.value] || null;
+  }
+
+  function updateFormMode() {
+    hideError();
+    pwInput.value = '';
+    pwConfirmInput.value = '';
+    setupNote.style.display = isSetupLink ? 'block' : 'none';
+    pwLabel.textContent = isSetupLink ? '新しいパスワード（4文字以上）' : 'パスワード';
+    pwConfirmField.style.display = isSetupLink ? 'flex' : 'none';
+    btn.textContent = isSetupLink ? 'パスワードを設定してログイン' : 'ログイン';
+    pwInput.focus();
+  }
+
+  function loadUsers() {
+    fetch('/api/auth/users').then(function (r) {
+      if (!r.ok) throw new Error('fetch_failed');
+      return r.json();
+    }).then(function (rows) {
+      usersById = {};
+      userSelect.innerHTML = '';
+      rows.forEach(function (u) {
+        usersById[u.id] = u;
+        var opt = document.createElement('option');
+        opt.value = u.id;
+        opt.textContent = u.name + (u.department ? '（' + u.department + '）' : '');
+        userSelect.appendChild(opt);
+      });
+      if (!rows.length) {
+        userSelect.innerHTML = '<option value="">登録されたユーザーがいません</option>';
+      }
+      if (isSetupLink) {
+        if (usersById[setupUserId]) {
+          userSelect.value = setupUserId;
+        } else {
+          /* リンクに含まれるユーザーIDが一覧に無い＝削除された等。選択はできる
+           * ようにしておくが、本人確認はあくまでサーバー側のトークン検証で行う。 */
+          showError('リンクに対応するユーザーが見つかりませんでした。管理者にご確認ください。');
+        }
+        userSelect.disabled = true;
+      }
+      updateFormMode();
+    }).catch(function () {
+      userSelect.innerHTML = '<option value="">ユーザー一覧の取得に失敗しました</option>';
+      showError('ユーザー一覧を取得できませんでした。時間をおいて再度お試しください。');
+    });
+  }
+
+  function doSubmit() {
+    var u = currentUserInfo();
+    if (!u && !isSetupLink) return;
+    var targetUserId = isSetupLink ? setupUserId : (u && u.id);
+    if (!targetUserId) return;
+    hideError();
+    var pw = pwInput.value;
+    if (!pw) return;
+
+    if (isSetupLink) {
+      if (pw.length < 4) {
+        showError('パスワードは4文字以上で入力してください。');
+        return;
+      }
+      if (pw !== pwConfirmInput.value) {
+        showError('確認用パスワードが一致しません。');
+        return;
+      }
+    }
+
+    btn.disabled = true;
+    btn.textContent = isSetupLink ? '設定中…' : 'ログイン中…';
+
+    var endpoint = isSetupLink ? '/api/auth/set-password' : '/api/login';
+    var payload = { userId: targetUserId, password: pw };
+    if (isSetupLink) payload.token = setupToken;
+    fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }).then(function (r) {
+      return r.json().then(function (data) { return { ok: r.ok, status: r.status, data: data }; });
+    }).then(function (res) {
+      if (res.ok) {
+        window.location.href = '/';
+        return;
+      }
+      btn.disabled = false;
+      updateFormMode();
+      if (res.data && res.data.error === 'wrong_password') {
+        showError('パスワードが正しくありません。');
+      } else if (res.data && res.data.error === 'password_too_short') {
+        showError('パスワードは4文字以上で入力してください。');
+      } else if (res.data && res.data.error === 'already_set') {
+        showError('このユーザーは既にパスワードが設定されています。通常のログインをお試しください。');
+      } else if (res.data && res.data.error === 'invalid_or_expired_token') {
+        showError('このリンクは無効か、有効期限（48時間）が切れています。管理者に設定リンクの再発行を依頼してください。');
+      } else if (res.data && res.data.error === 'no_password_set') {
+        showError('まだパスワードが設定されていません。管理者から届く設定リンクからパスワードを設定してください。');
+      } else {
+        showError('処理に失敗しました。時間をおいて再度お試しください。');
+      }
+    }).catch(function () {
+      btn.disabled = false;
+      updateFormMode();
+      showError('通信エラーが発生しました。時間をおいて再度お試しください。');
+    });
+  }
+
+  userSelect.addEventListener('change', updateFormMode);
+  btn.addEventListener('click', doSubmit);
+  pwInput.addEventListener('keydown', function (e) { if (e.key === 'Enter') { if (pwConfirmField.style.display === 'none') doSubmit(); else pwConfirmInput.focus(); } });
+  pwConfirmInput.addEventListener('keydown', function (e) { if (e.key === 'Enter') doSubmit(); });
+
+  loadUsers();
+</script>
+</body>
+</html>
