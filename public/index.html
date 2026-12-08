@@ -750,6 +750,45 @@
   #app-refresh-fab.is-spinning svg { animation: app-refresh-spin 0.6s linear; }
   @keyframes app-refresh-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
   @media (max-width: 860px) { #app-refresh-fab { display: flex; } }
+
+  /* ---- 日程アンケート ---- */
+  .poll-subsec { margin-top: 10px; padding-top: 20px; border-top: 1px solid var(--border-soft); }
+  .poll-list-label { font-size: 11.5px; font-weight: 700; color: var(--text-faint); margin: 0 0 8px; }
+  .poll-row-title { font-weight: 700; font-size: 13.5px; }
+  .poll-row-meta { font-size: 11.5px; color: var(--text-faint); margin-top: 2px; }
+  .poll-pill { display: inline-flex; align-items: center; font-size: 10.5px; font-weight: 700; padding: 3px 9px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); margin-right: 6px; }
+  .poll-pill.is-warn { background: var(--amber-soft); color: var(--amber-text); }
+  .poll-pill.is-done { background: var(--green-soft); color: var(--green); }
+  .poll-seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+  .poll-seg button { font: inherit; border: 0; background: var(--surface); color: var(--text-muted); padding: 10px 0; width: 56px; min-height: 44px; cursor: pointer; font-size: 16px; font-weight: 700; }
+  .poll-seg button + button { border-left: 1px solid var(--border); }
+  .poll-seg.is-wide button { width: auto; padding: 10px 16px; font-size: 13px; }
+  .poll-seg button.is-on.is-o { background: var(--green); color: #fff; }
+  .poll-seg button.is-on.is-s { background: var(--amber-text); color: #fff; }
+  .poll-seg button.is-on.is-x { background: var(--sun); color: #fff; }
+  .poll-seg button.is-on.is-yes { background: var(--green); color: #fff; }
+  .poll-seg button.is-on.is-no { background: var(--sun); color: #fff; }
+  .poll-seg button.is-on.is-maybe { background: var(--amber-text); color: #fff; }
+  .poll-cand-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--border-soft); flex-wrap: wrap; }
+  .poll-cand-row:last-child { border-bottom: none; }
+  .poll-cand-label { font-size: 13px; }
+  .poll-table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 12px; -webkit-overflow-scrolling: touch; }
+  .poll-table { border-collapse: collapse; font-size: 12.5px; min-width: 100%; }
+  .poll-table th, .poll-table td { border: 1px solid var(--border-soft); padding: 7px 10px; text-align: center; white-space: nowrap; }
+  .poll-table th:first-child, .poll-table td:first-child { position: sticky; left: 0; background: var(--surface); text-align: left; z-index: 1; }
+  .poll-table td.is-o { color: var(--green); background: var(--green-soft); }
+  .poll-table td.is-s { color: var(--amber-text); background: var(--amber-soft); }
+  .poll-table td.is-x { color: var(--sun); background: oklch(93% 0.05 25 / 0.5); }
+  .poll-table tr.is-sum td { font-weight: 700; background: var(--surface-alt); }
+  .poll-table td.is-best, .poll-table th.is-best { background: var(--accent-soft) !important; }
+  .poll-rank { display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; padding: 10px 0; border-bottom: 1px solid var(--border-soft); align-items: center; }
+  .poll-rank:last-child { border-bottom: none; }
+  .poll-rank-bar { height: 7px; background: var(--surface-alt); border-radius: 4px; overflow: hidden; grid-column: 1 / -1; }
+  .poll-rank-bar i { display: block; height: 100%; background: var(--accent); }
+  .poll-reply-pre { white-space: pre-wrap; background: var(--surface-sunken); border: 1px solid var(--border); border-radius: 10px; padding: 14px; font-size: 13px; line-height: 1.7; }
+  @media (max-width: 480px) {
+    .poll-seg button { width: 46px; }
+  }
 </style>
 </head>
 <body>
@@ -962,6 +1001,25 @@
           <div class="cal-dow is-sun">日</div><div class="cal-dow">月</div><div class="cal-dow">火</div><div class="cal-dow">水</div><div class="cal-dow">木</div><div class="cal-dow">金</div><div class="cal-dow is-sat">土</div>
         </div>
         <div class="cal-grid" id="cal-days-grid"></div>
+      </div>
+
+      <div class="poll-subsec">
+        <div class="block-head" style="margin-top:28px; margin-bottom:14px;">
+          <div>
+            <h3 style="margin:0; font-size:15px;">日程アンケート</h3>
+            <span class="hint">参加・不参加と、候補日ごとの○△×を投票形式で集めます。決めた日はポータルの予定に反映されます。</span>
+          </div>
+          <button class="btn-primary" type="button" data-action="open-poll-form">＋ 新しく作る</button>
+        </div>
+        <div id="poll-to-answer-wrap">
+          <div class="poll-list-label">自分が答えるアンケート</div>
+          <div class="task-board" id="poll-to-answer-body"></div>
+        </div>
+        <div id="poll-mine-wrap" style="margin-top:16px;">
+          <div class="poll-list-label">自分が作ったアンケート</div>
+          <div class="task-board" id="poll-mine-body"></div>
+        </div>
+        <p class="admin-note" id="poll-list-empty" style="display:none;">現在、表示できる日程アンケートはありません。</p>
       </div>
     </section>
 
@@ -1269,6 +1327,75 @@
           <button class="btn-secondary" type="button" data-action="close-task-panel">キャンセル</button>
           <button class="btn-primary" type="button" id="task-save-btn" data-action="save-task">保存</button>
         </div>
+      </div>
+    </div>
+
+    <!-- ============ 日程アンケート：作る・設定を変える ============ -->
+    <div class="theme-modal-backdrop" id="poll-form-modal-backdrop" data-action="close-poll-form">
+      <div class="theme-modal" id="poll-form-modal" data-action="stop" style="width:620px;">
+        <div class="theme-modal-head">
+          <h3 id="poll-form-modal-title">日程アンケートを作る</h3>
+          <button class="icon-btn" type="button" data-action="close-poll-form">閉じる</button>
+        </div>
+        <div class="field">
+          <label for="poll-f-title">タイトル</label>
+          <input id="poll-f-title" type="text" maxlength="80" placeholder="例：保険の研修日／12月 社内レク">
+        </div>
+        <div class="field">
+          <label for="poll-f-note">説明（場所・内容・費用など）</label>
+          <textarea id="poll-f-note" rows="3" maxlength="1000" style="resize:vertical;" placeholder="例：場所は本社3階。1時間ほどです。"></textarea>
+        </div>
+        <div class="field">
+          <label>聞くこと</label>
+          <label style="display:flex; align-items:center; gap:8px; font-weight:400; font-size:13px; margin-top:4px;"><input type="checkbox" id="poll-f-ask-attend" style="width:18px; height:18px;" checked> 参加・不参加を聞く</label>
+          <label style="display:flex; align-items:center; gap:8px; font-weight:400; font-size:13px; margin-top:6px;"><input type="checkbox" id="poll-f-ask-dates" style="width:18px; height:18px;" checked> 日程の都合（○△×）を聞く</label>
+        </div>
+        <div class="field">
+          <label for="poll-f-cands">候補日（1行に1つ。メールの文を貼っても日付を読み取ります）</label>
+          <textarea id="poll-f-cands" rows="4" style="resize:vertical;" placeholder="12/16（水）14:00〜&#10;12/17（木）午後&#10;2027/1/8 10時〜"></textarea>
+          <div id="poll-f-cands-preview" style="font-size:11.5px; color:var(--text-faint);"></div>
+        </div>
+        <div class="field">
+          <label>答える人（部署ごとにまとめて選べます）</label>
+          <div id="poll-f-members-list" style="max-height:220px; overflow-y:auto; border:1px solid var(--border); border-radius:10px; padding:8px 10px;"></div>
+        </div>
+        <div class="field">
+          <label for="poll-f-due">回答の締切（なくてもOK）</label>
+          <input id="poll-f-due" type="date" min="1900-01-01" max="2100-12-31" class="admin-select" style="max-width:180px;">
+        </div>
+        <details id="poll-f-partner-details">
+          <summary style="cursor:pointer; font-size:12.5px; color:var(--text-muted); font-weight:700; margin-bottom:10px;">相手（取引先）への返事の文も作る</summary>
+          <div class="field">
+            <label for="poll-f-partner">相手の名前（例：〇〇生命 研修ご担当）</label>
+            <input id="poll-f-partner" type="text" maxlength="80">
+          </div>
+          <div class="field" style="margin-top:14px;">
+            <label for="poll-f-reply">返事のひな形（{タイトル}{相手}{第1希望}{第2希望}{第3希望}{決定日}{参加人数} が置き換わります）</label>
+            <textarea id="poll-f-reply" rows="7" maxlength="2000" style="resize:vertical;"></textarea>
+          </div>
+        </details>
+        <label style="display:flex; align-items:center; gap:8px; font-weight:400; font-size:13px;" id="poll-f-closed-row">
+          <input type="checkbox" id="poll-f-closed" style="width:18px; height:18px;"> 受付を締め切る
+        </label>
+        <p class="error-text" id="poll-f-error" style="display:none; color:var(--sun); font-size:12px; margin:0;"></p>
+        <div style="display:flex; gap:10px; align-items:center;">
+          <button class="btn-text" type="button" id="poll-f-delete-btn" data-action="delete-poll-from-form" style="display:none; color:var(--sun); padding:12px 0;">このアンケートを消す</button>
+          <div style="display:flex; gap:10px; margin-left:auto;">
+            <button class="btn-secondary" type="button" data-action="close-poll-form">キャンセル</button>
+            <button class="btn-primary" type="button" id="poll-f-save-btn" data-action="save-poll-form">保存する</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============ 日程アンケート：答える・結果 ============ -->
+    <div class="theme-modal-backdrop" id="poll-detail-modal-backdrop" data-action="close-poll-detail">
+      <div class="theme-modal" id="poll-detail-modal" data-action="stop" style="width:760px;">
+        <div class="theme-modal-head">
+          <h3 id="poll-d-title">アンケート</h3>
+          <button class="icon-btn" type="button" data-action="close-poll-detail">閉じる</button>
+        </div>
+        <div id="poll-d-body"></div>
       </div>
     </div>
 
@@ -4990,7 +5117,7 @@
      該当のタスク・申請の詳細を直接開けるようにする共通処理。
      wfTab：ワークフローを開く際にどちらのタブを表示するか
      （'approve'＝承認待ちになった通知、'mine'＝自分の申請が決済された通知）。 ---- */
-  function openTaskOrWorkflowDeepLink(openTaskId, openWfId, wfTab) {
+  function openTaskOrWorkflowDeepLink(openTaskId, openWfId, wfTab, openPollId) {
     if (openTaskId) {
       showScreen('screen-portal');
       loadTasks().then(function () { openTaskDetail(openTaskId); });
@@ -4998,6 +5125,9 @@
       showScreen('screen-my-workflow');
       switchWorkflowTab(wfTab || 'approve');
       loadWorkflowRequests().then(function () { openWfDetail(openWfId); });
+    } else if (openPollId) {
+      showScreen('screen-portal');
+      openPollDetail(openPollId);
     }
   }
 
@@ -5007,13 +5137,15 @@
     var params = new URLSearchParams(window.location.search);
     var openTaskId = params.get('openTask');
     var openWfId = params.get('openWorkflow');
-    if (!openTaskId && !openWfId) return;
+    var openPollId = params.get('openPoll');
+    if (!openTaskId && !openWfId && !openPollId) return;
     params.delete('openTask');
     params.delete('openWorkflow');
+    params.delete('openPoll');
     var newSearch = params.toString();
     var newUrl = window.location.pathname + (newSearch ? '?' + newSearch : '') + window.location.hash;
     window.history.replaceState({}, '', newUrl);
-    openTaskOrWorkflowDeepLink(openTaskId, openWfId);
+    openTaskOrWorkflowDeepLink(openTaskId, openWfId, null, openPollId);
   }
   handlePushDeepLinkParam();
 
@@ -5107,9 +5239,10 @@
     var params = new URLSearchParams((url || '').split('?')[1] || '');
     var openTaskId = params.get('openTask');
     var openWfId = params.get('openWorkflow');
+    var openPollId = params.get('openPoll');
     var notif = notificationsData.filter(function (n) { return n.id === notifId; })[0];
     var wfTab = notif && notif.type === 'workflow_done' ? 'mine' : 'approve';
-    openTaskOrWorkflowDeepLink(openTaskId, openWfId, wfTab);
+    openTaskOrWorkflowDeepLink(openTaskId, openWfId, wfTab, openPollId);
   }
 
   /* パネル外をクリックしたら閉じる（モーダルのような背景は使わないため、
@@ -11997,6 +12130,7 @@
     loadMe().then(function () { loadWorkflowRequests(); loadWorkflowDrafts(); });
     loadWorkflowRouteDefaults();
     loadTasks();
+    loadPolls();
     renderAdminRows();
     renderLinksGrid();
     loadSpreadsheetLinks();
@@ -12019,6 +12153,542 @@
     loadGoogleCalendar();
   }
   initPropertiesCapabilities();
+
+  /* ---- 日程アンケート（参加・不参加 ＋ 候補日の○△×投票）----
+   * 一覧・作成/編集・回答/結果はすべてタスク機能と同様にモーダルで完結する。
+   * 答える権限・設定変更権限は常にサーバー側(/api/polls)で再チェックされるため、
+   * ここでの表示切り替え（isOwner等）は利便性のためのものにすぎない。 */
+  var pollsToAnswer = [];
+  var pollsMine = [];
+  var currentPollDetail = null; // 詳細モーダルで開いている内容（GET /api/polls/:id のレスポンス）
+  var editingPollId = null;     // 作成/編集モーダルで編集中のアンケートID（nullなら新規作成）
+  var pollFormMemberIds = [];
+  var pollAnswerDraft = { attend: null, dates: {} };
+  var POLL_DEFAULT_REPLY_TEMPLATE = 'ご担当者様\n\nいつもお世話になっております。\n{タイトル}の日程につきまして、候補日をいただきありがとうございます。\n社内で確認しましたところ、下記の日程でお願いできれば幸いです。\n\n第1希望：{第1希望}\n第2希望：{第2希望}\n第3希望：{第3希望}\n\n参加予定は{参加人数}名です。\nどうぞよろしくお願いいたします。';
+
+  function loadPolls() {
+    return fetch('/api/polls').then(function (r) {
+      if (!r.ok) throw new Error('fetch_failed');
+      return r.json();
+    }).then(function (res) {
+      pollsToAnswer = (res && Array.isArray(res.toAnswer)) ? res.toAnswer : [];
+      pollsMine = (res && Array.isArray(res.mine)) ? res.mine : [];
+      renderPollLists();
+    }).catch(function () { /* 取得失敗時は前回表示のまま（タスク一覧等と同様、致命的エラーにしない） */ });
+  }
+
+  function pollFmtDate(ymd) {
+    if (!ymd) return '';
+    var d = new Date(ymd + 'T00:00:00');
+    if (isNaN(d.getTime())) return ymd;
+    var WD = '日月火水木金土';
+    return (d.getMonth() + 1) + '/' + d.getDate() + '（' + WD[d.getDay()] + '）';
+  }
+
+  function pollRowHtml(p, isMine) {
+    var pills = '';
+    if (p.fixedCandId) pills += '<span class="poll-pill is-done">決定済み</span>';
+    else if (p.closed) pills += '<span class="poll-pill is-warn">締切済み</span>';
+    if (p.dueDate) pills += '<span class="poll-pill">締切 ' + esc(pollFmtDate(p.dueDate)) + '</span>';
+    if (!isMine && !p.myAnswered) pills += '<span class="poll-pill is-warn">未回答</span>';
+    return '<div class="task-row" data-action="open-poll-detail" data-id="' + esc(p.id) + '">' +
+      '<div style="flex:1; min-width:0;">' +
+      '<div class="poll-row-title">' + esc(p.title) + '</div>' +
+      '<div class="poll-row-meta">' + pills + (isMine ? '' : ('作成：' + esc(p.creatorName || ''))) + '</div>' +
+      '</div></div>';
+  }
+
+  function renderPollLists() {
+    var toAnswerBody = document.getElementById('poll-to-answer-body');
+    var mineBody = document.getElementById('poll-mine-body');
+    var toAnswerWrap = document.getElementById('poll-to-answer-wrap');
+    var mineWrap = document.getElementById('poll-mine-wrap');
+    var emptyNote = document.getElementById('poll-list-empty');
+    if (toAnswerBody) toAnswerBody.innerHTML = pollsToAnswer.map(function (p) { return pollRowHtml(p, false); }).join('');
+    if (mineBody) mineBody.innerHTML = pollsMine.map(function (p) { return pollRowHtml(p, true); }).join('');
+    if (toAnswerWrap) toAnswerWrap.style.display = pollsToAnswer.length ? '' : 'none';
+    if (mineWrap) mineWrap.style.display = pollsMine.length ? '' : 'none';
+    if (emptyNote) emptyNote.style.display = (!pollsToAnswer.length && !pollsMine.length) ? '' : 'none';
+  }
+
+  /* ---- 候補日のテキストから日付を読み取る ----
+   * 「12/16（水）14:00〜」「2027/1/8 10時〜」「1月13日」のような自由入力から
+   * YYYY-MM-DD形式の日付を抜き出す。年の指定が無ければ今年、すでに過ぎた月なら
+   * 来年とみなす（年末年始をまたぐ日程調整にも対応するため）。読み取れなかった
+   * 行は、そのままラベルとしてのみ扱う（「この日に決める」は押せなくなる）。 */
+  function pollParseCandDate(line) {
+    var now = new Date();
+    var y = now.getFullYear();
+    var m = line.match(/(?:(\d{4})[\/\-年.])?\s*(\d{1,2})[\/\-月.](\d{1,2})日?/);
+    if (!m) return { date: null, label: null };
+    var Y = parseInt(m[1] || y, 10);
+    var M = parseInt(m[2], 10);
+    var D = parseInt(m[3], 10);
+    if (!m[1] && M < now.getMonth() + 1) Y++;
+    var d = new Date(Y, M - 1, D);
+    if (d.getMonth() !== M - 1) return { date: null, label: null };
+    var pad = function (n) { return n < 10 ? '0' + n : '' + n; };
+    var WD = '日月火水木金土';
+    var rest = line.replace(m[0], '').replace(/^[\s（(]*[日月火水木金土][）)]?/, '').trim();
+    return { date: Y + '-' + pad(M) + '-' + pad(D), label: M + '/' + D + '（' + WD[d.getDay()] + '）' + (rest ? ' ' + rest : '') };
+  }
+
+  function pollParseCandsText(text) {
+    return String(text || '').split('\n').map(function (line) {
+      var L = line.trim();
+      if (!L) return null;
+      var parsed = pollParseCandDate(L);
+      return { id: null, label: (parsed.date ? parsed.label : L).slice(0, 60), date: parsed.date };
+    }).filter(Boolean).sort(function (a, b) {
+      var ad = a.date || '9999-99-99', bd = b.date || '9999-99-99';
+      return ad < bd ? -1 : ad > bd ? 1 : 0;
+    });
+  }
+
+  function updatePollCandsPreview() {
+    var ta = document.getElementById('poll-f-cands');
+    var preview = document.getElementById('poll-f-cands-preview');
+    if (!ta || !preview) return;
+    var cands = pollParseCandsText(ta.value);
+    preview.textContent = cands.length ? ('読み取った候補：' + cands.length + '件（' + cands.map(function (c) { return c.label; }).join('、') + '）') : '';
+  }
+
+  /* ---- 答える人：部署ごとにまとめて選べるpicker（「表示する人を選択」と同じ作り） ---- */
+  function renderPollMemberPicker() {
+    var container = document.getElementById('poll-f-members-list');
+    if (!container) return;
+    var all = usersData.slice().sort(function (a, b) { return String(a.name || '').localeCompare(String(b.name || ''), 'ja'); });
+    if (!all.length) { container.innerHTML = '<span style="font-size:12px; color:var(--text-faint);">社員情報を取得できませんでした。</span>'; return; }
+    var groups = {};
+    var order = DEPARTMENTS.concat(['その他']);
+    all.forEach(function (u) {
+      var label = workflowUserDeptGroupLabel(u.department);
+      if (!groups[label]) groups[label] = [];
+      groups[label].push(u);
+    });
+    var html = '';
+    order.forEach(function (label) {
+      var members = groups[label];
+      if (!members || !members.length) return;
+      members.sort(function (a, b) { return String(a.name || '').localeCompare(String(b.name || ''), 'ja'); });
+      var allChecked = members.every(function (u) { return pollFormMemberIds.indexOf(u._id) !== -1; });
+      html += '<div style="margin:8px 0 2px; padding-top:6px; border-top:1px solid var(--border-soft);">' +
+        '<div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">' +
+        '<span style="font-size:11px; font-weight:700; color:var(--text-faint);">' + esc(label) + '</span>' +
+        '<button type="button" style="font-size:11px; color:var(--accent); background:none; border:none; padding:0; cursor:pointer; text-decoration:underline;" data-action="poll-member-group-toggle" data-group="' + esc(label) + '" data-checked="' + (allChecked ? '1' : '0') + '">' + (allChecked ? 'すべて解除' : 'すべて選択') + '</button>' +
+        '</div>';
+      html += members.map(function (u) {
+        var checked = pollFormMemberIds.indexOf(u._id) !== -1;
+        return '<label class="pe-participant-row"><input type="checkbox" data-poll-member="' + esc(u._id) + '"' + (checked ? ' checked' : '') + '>' + esc(u.name) + '</label>';
+      }).join('');
+      html += '</div>';
+    });
+    container.innerHTML = html;
+  }
+
+  function togglePollMemberGroup(label, wasAllChecked) {
+    var members = usersData.filter(function (u) { return workflowUserDeptGroupLabel(u.department) === label; });
+    members.forEach(function (u) {
+      var idx = pollFormMemberIds.indexOf(u._id);
+      if (wasAllChecked) { if (idx !== -1) pollFormMemberIds.splice(idx, 1); }
+      else if (idx === -1) { pollFormMemberIds.push(u._id); }
+    });
+    renderPollMemberPicker();
+  }
+
+  /* ---- 作る・設定を変える ---- */
+  function openPollForm(existing) {
+    editingPollId = existing ? existing.poll.id : null;
+    var titleEl = document.getElementById('poll-form-modal-title');
+    if (titleEl) titleEl.textContent = existing ? '設定を変える' : '日程アンケートを作る';
+    document.getElementById('poll-f-title').value = existing ? existing.poll.title : '';
+    document.getElementById('poll-f-note').value = existing ? existing.poll.note : '';
+    document.getElementById('poll-f-ask-attend').checked = existing ? !!existing.poll.askAttend : true;
+    document.getElementById('poll-f-ask-dates').checked = existing ? !!existing.poll.askDates : true;
+    document.getElementById('poll-f-cands').value = existing ? existing.cands.map(function (c) { return c.label; }).join('\n') : '';
+    document.getElementById('poll-f-due').value = (existing && existing.poll.dueDate) ? existing.poll.dueDate : '';
+    document.getElementById('poll-f-partner').value = existing ? (existing.poll.partner || '') : '';
+    document.getElementById('poll-f-reply').value = existing ? (existing.poll.replyTemplate || '') : POLL_DEFAULT_REPLY_TEMPLATE;
+    var partnerDetails = document.getElementById('poll-f-partner-details');
+    if (partnerDetails) partnerDetails.open = !!(existing && (existing.poll.partner || (existing.poll.replyTemplate && existing.poll.replyTemplate !== POLL_DEFAULT_REPLY_TEMPLATE)));
+    var closedRow = document.getElementById('poll-f-closed-row');
+    var closedCheckbox = document.getElementById('poll-f-closed');
+    if (closedRow) closedRow.style.display = existing ? '' : 'none';
+    if (closedCheckbox) closedCheckbox.checked = !!(existing && existing.poll.closedManually);
+    var deleteBtn = document.getElementById('poll-f-delete-btn');
+    if (deleteBtn) deleteBtn.style.display = existing ? '' : 'none';
+    pollFormMemberIds = existing ? existing.members.map(function (m) { return m.id; }) : [];
+    var errEl = document.getElementById('poll-f-error');
+    if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
+    renderPollMemberPicker();
+    updatePollCandsPreview();
+    var backdrop = document.getElementById('poll-form-modal-backdrop');
+    if (backdrop) backdrop.classList.add('is-open');
+  }
+
+  function closePollForm() {
+    var backdrop = document.getElementById('poll-form-modal-backdrop');
+    if (backdrop) backdrop.classList.remove('is-open');
+    editingPollId = null;
+  }
+
+  function savePollForm() {
+    var errEl = document.getElementById('poll-f-error');
+    if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
+    var title = document.getElementById('poll-f-title').value.trim();
+    if (!title) { if (errEl) { errEl.textContent = 'タイトルを入力してください。'; errEl.style.display = 'block'; } return; }
+    var askAttend = document.getElementById('poll-f-ask-attend').checked;
+    var askDates = document.getElementById('poll-f-ask-dates').checked;
+    if (!askAttend && !askDates) { if (errEl) { errEl.textContent = '聞くことを1つ以上選んでください。'; errEl.style.display = 'block'; } return; }
+    var cands = pollParseCandsText(document.getElementById('poll-f-cands').value);
+    if (askDates && !cands.length) { if (errEl) { errEl.textContent = '候補日を入力してください。'; errEl.style.display = 'block'; } return; }
+    var payload = {
+      title: title,
+      note: document.getElementById('poll-f-note').value,
+      askAttend: askAttend,
+      askDates: askDates,
+      cands: cands,
+      memberIds: pollFormMemberIds.slice(),
+      dueDate: document.getElementById('poll-f-due').value || null,
+      partner: document.getElementById('poll-f-partner').value,
+      replyTemplate: document.getElementById('poll-f-reply').value
+    };
+    if (editingPollId) payload.closed = document.getElementById('poll-f-closed').checked;
+    var saveBtn = document.getElementById('poll-f-save-btn');
+    if (saveBtn) saveBtn.disabled = true;
+    var isEdit = !!editingPollId;
+    var targetId = editingPollId;
+    var url = isEdit ? ('/api/polls/' + encodeURIComponent(editingPollId)) : '/api/polls';
+    fetch(url, {
+      method: isEdit ? 'PUT' : 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }).then(function (r) {
+      return r.json().then(function (data) { return { ok: r.ok, data: data }; });
+    }).then(function (res) {
+      if (saveBtn) saveBtn.disabled = false;
+      if (!res.ok) {
+        if (errEl) { errEl.textContent = '保存に失敗しました。時間をおいて再度お試しください。'; errEl.style.display = 'block'; }
+        return;
+      }
+      closePollForm();
+      loadPolls();
+      if (isEdit) openPollDetail(targetId);
+    }).catch(function () {
+      if (saveBtn) saveBtn.disabled = false;
+      if (errEl) { errEl.textContent = '通信エラーが発生しました。時間をおいて再度お試しください。'; errEl.style.display = 'block'; }
+    });
+  }
+
+  function deletePollFromForm() {
+    if (!editingPollId) return;
+    if (!window.confirm('このアンケートと全員の回答を消します。元に戻せません。よろしいですか？')) return;
+    var id = editingPollId;
+    fetch('/api/polls/' + encodeURIComponent(id), { method: 'DELETE' }).then(function (r) {
+      if (!r.ok) throw new Error('failed');
+      closePollForm();
+      closePollDetail();
+      loadPolls();
+    }).catch(function () {
+      var errEl = document.getElementById('poll-f-error');
+      if (errEl) { errEl.textContent = '削除に失敗しました。時間をおいて再度お試しください。'; errEl.style.display = 'block'; }
+    });
+  }
+
+  /* ---- 答える・結果 ---- */
+  function openPollDetail(id) {
+    fetch('/api/polls/' + encodeURIComponent(id)).then(function (r) {
+      if (!r.ok) return r.json().then(function (data) { throw data; });
+      return r.json();
+    }).then(function (data) {
+      currentPollDetail = data;
+      pollAnswerDraft = data.myAnswer ? { attend: data.myAnswer.attend, dates: Object.assign({}, data.myAnswer.dates) } : { attend: null, dates: {} };
+      renderPollDetail();
+      var backdrop = document.getElementById('poll-detail-modal-backdrop');
+      if (backdrop) backdrop.classList.add('is-open');
+    }).catch(function (err) {
+      window.alert((err && err.error === 'forbidden') ? 'このアンケートを見る権限がありません。' : 'アンケートの取得に失敗しました。');
+    });
+  }
+
+  function closePollDetail() {
+    var backdrop = document.getElementById('poll-detail-modal-backdrop');
+    if (backdrop) backdrop.classList.remove('is-open');
+    currentPollDetail = null;
+  }
+
+  function openPollEditFromDetail() {
+    if (!currentPollDetail) return;
+    var data = currentPollDetail;
+    closePollDetail();
+    openPollForm(data);
+  }
+
+  /* 候補日ごとの順位付け：×の人数が少ない順 → 点数(○=2点・△=1点)が高い順 →
+   * 日付が早い順（受け入れ条件1）。不参加(no)と答えた人の投票は数えない。 */
+  function pollScoreCands(data) {
+    var answers = data.answers.filter(function (a) { return a.attend !== 'no'; });
+    return data.cands.map(function (c) {
+      var o = 0, s = 0, x = 0, xs = [];
+      answers.forEach(function (a) {
+        var v = a.dates[c.id];
+        if (v === 'o') o++; else if (v === 's') s++; else if (v === 'x') { x++; xs.push(a.name); }
+      });
+      return { c: c, o: o, s: s, x: x, xs: xs, pt: o * 2 + s };
+    }).sort(function (a, b) {
+      if (a.x !== b.x) return a.x - b.x;
+      if (a.pt !== b.pt) return b.pt - a.pt;
+      var ad = a.c.date || '9999-99-99', bd = b.c.date || '9999-99-99';
+      return ad < bd ? -1 : ad > bd ? 1 : 0;
+    });
+  }
+
+  function pollFillReply(template, data, ranked) {
+    var top = ranked.filter(function (r) { return r.o + r.s > 0; }).slice(0, 3);
+    var yes = data.answers.filter(function (a) { return a.attend === 'yes'; }).length;
+    var fixedCand = data.cands.filter(function (c) { return c.id === data.poll.fixedCandId; })[0];
+    return String(template || '')
+      .replace(/\{タイトル\}/g, data.poll.title)
+      .replace(/\{相手\}/g, data.poll.partner || '')
+      .replace(/\{第([123])希望\}/g, function (_, n) { return top[n - 1] ? top[n - 1].c.label : '（なし）'; })
+      .replace(/\{決定日\}/g, fixedCand ? fixedCand.label : '（未定）')
+      .replace(/\{参加人数\}/g, String(yes));
+  }
+
+  function pollResultsTableHtml(data, ranked) {
+    if (!data.answers.length) return '<p style="font-size:12.5px; color:var(--text-faint);">まだ回答がありません。</p>';
+    var topId = (ranked[0] && ranked[0].o + ranked[0].s > 0) ? ranked[0].c.id : '';
+    var by = {};
+    ranked.forEach(function (r) { by[r.c.id] = r; });
+    var attendLabel = { yes: '参加', no: '不参加', maybe: '未定' };
+    var attendCls = { yes: 'is-o', no: 'is-x', maybe: 'is-s' };
+    var mk = { o: '○', s: '△', x: '×' };
+    return '<div class="poll-table-wrap"><table class="poll-table"><tr><th>名前</th>' +
+      (data.poll.askAttend ? '<th>参加</th>' : '') +
+      (data.poll.askDates ? data.cands.map(function (c) { return '<th class="' + (c.id === topId ? 'is-best' : '') + '">' + esc(c.label) + '</th>'; }).join('') : '') +
+      '<th>ひとこと</th></tr>' +
+      data.answers.map(function (a) {
+        return '<tr><td>' + esc(a.name) + '</td>' +
+          (data.poll.askAttend ? ('<td class="' + (attendCls[a.attend] || '') + '">' + (attendLabel[a.attend] || '・') + '</td>') : '') +
+          (data.poll.askDates ? data.cands.map(function (c) {
+            var v = a.attend === 'no' ? '' : a.dates[c.id];
+            return '<td class="' + (v || '') + '">' + (mk[v] || '・') + '</td>';
+          }).join('') : '') +
+          '<td style="text-align:left; white-space:normal; min-width:120px;">' + esc(a.comment) + '</td></tr>';
+      }).join('') +
+      '<tr class="is-sum"><td>合計</td>' +
+      (data.poll.askAttend ? ('<td>参加' + data.answers.filter(function (a) { return a.attend === 'yes'; }).length + '</td>') : '') +
+      (data.poll.askDates ? data.cands.map(function (c) {
+        var r = by[c.id];
+        return '<td class="' + (c.id === topId ? 'is-best' : '') + '">○' + (r ? r.o : 0) + ' △' + (r ? r.s : 0) + ((r && r.x) ? (' ×' + r.x) : '') + '</td>';
+      }).join('') : '') +
+      '<td></td></tr></table></div>';
+  }
+
+  function pollUnansweredHtml(data) {
+    var answeredIds = {};
+    data.answers.forEach(function (a) { answeredIds[a.id] = true; });
+    var names = data.members.filter(function (m) { return !answeredIds[m.id]; }).map(function (m) { return m.name; }).filter(Boolean);
+    return '<p style="font-size:12px; color:var(--text-faint); margin:10px 0 0;">未回答：' + esc(names.join('、') || 'なし') + '</p>';
+  }
+
+  function renderPollDetail() {
+    var data = currentPollDetail;
+    if (!data) return;
+    var titleEl = document.getElementById('poll-d-title');
+    if (titleEl) titleEl.textContent = data.poll.title;
+    var ranked = data.poll.askDates ? pollScoreCands(data) : [];
+
+    var pills = '';
+    if (data.poll.dueDate) pills += '<span class="poll-pill">締切 ' + esc(pollFmtDate(data.poll.dueDate)) + '</span>';
+    if (data.poll.closed) pills += '<span class="poll-pill is-warn">受付終了</span>';
+    if (data.poll.fixedCandId) {
+      var fixedCand = data.cands.filter(function (c) { return c.id === data.poll.fixedCandId; })[0];
+      pills += '<span class="poll-pill is-done">決定：' + esc(fixedCand ? fixedCand.label : '') + '</span>';
+    }
+
+    var answerHtml = '';
+    if (!data.poll.closed) {
+      answerHtml += '<div class="form-card" style="padding:18px; margin-top:4px;">' +
+        '<div style="font-weight:700; font-size:13px; margin-bottom:10px;">' + (data.myAnswer ? '回答を直す' : '回答する') + '</div>';
+      if (data.poll.askAttend) {
+        answerHtml += '<div class="poll-list-label">参加しますか</div><div class="poll-seg is-wide" data-poll-seg="attend">' +
+          [['yes', '参加'], ['maybe', '未定'], ['no', '不参加']].map(function (pair) {
+            var v = pair[0], l = pair[1];
+            return '<button type="button" class="is-' + v + (pollAnswerDraft.attend === v ? ' is-on' : '') + '" data-action="poll-attend-pick" data-v="' + v + '">' + l + '</button>';
+          }).join('') + '</div>';
+      }
+      if (data.poll.askDates) {
+        answerHtml += '<div class="poll-list-label" style="margin-top:14px;">都合のよい日（○行ける・△たぶん・×無理）</div>' +
+          '<div style="' + (pollAnswerDraft.attend === 'no' ? 'opacity:.45;' : '') + '">' +
+          data.cands.map(function (c) {
+            return '<div class="poll-cand-row"><span class="poll-cand-label">' + esc(c.label) + '</span>' +
+              '<div class="poll-seg" data-poll-seg="date" data-c="' + esc(c.id) + '">' +
+              [['o', '○'], ['s', '△'], ['x', '×']].map(function (pair) {
+                var v = pair[0], l = pair[1];
+                return '<button type="button" class="is-' + v + (pollAnswerDraft.dates[c.id] === v ? ' is-on' : '') + '" data-action="poll-date-pick" data-c="' + esc(c.id) + '" data-v="' + v + '">' + l + '</button>';
+              }).join('') + '</div></div>';
+          }).join('') + '</div>' +
+          '<div style="margin-top:8px;"><button type="button" class="btn-secondary" data-action="poll-dates-all-o" style="padding:8px 14px; font-size:12px;">全部○にする</button></div>';
+      }
+      answerHtml += '<div class="field" style="margin-top:14px;"><label for="poll-d-comment">ひとこと</label>' +
+        '<input id="poll-d-comment" type="text" maxlength="300" value="' + esc((data.myAnswer && data.myAnswer.comment) || '') + '"></div>';
+      answerHtml += '<p class="error-text" id="poll-d-error" style="display:none; color:var(--sun); font-size:12px; margin:10px 0 0;"></p>';
+      answerHtml += '<div style="display:flex; gap:10px; margin-top:14px; flex-wrap:wrap;">' +
+        '<button class="btn-primary" type="button" data-action="poll-answer-save">' + (data.myAnswer ? '回答を直す' : '回答する') + '</button>' +
+        (data.myAnswer ? '<button class="btn-text" type="button" data-action="poll-answer-delete" style="color:var(--sun);">自分の回答を消す</button>' : '') +
+        '</div></div>';
+    }
+
+    var resultsHtml = '<div style="margin-top:18px;"><div class="poll-list-label">みんなの回答（' + data.answers.length + '人）</div>' +
+      pollResultsTableHtml(data, ranked) + pollUnansweredHtml(data) + '</div>';
+
+    var adminHtml = '';
+    if (data.isOwner) {
+      var attendSummaryHtml = '';
+      if (data.poll.askAttend) {
+        var yesNames = data.answers.filter(function (a) { return a.attend === 'yes'; }).map(function (a) { return a.name; });
+        var maybeNames = data.answers.filter(function (a) { return a.attend === 'maybe'; }).map(function (a) { return a.name; });
+        var noNames = data.answers.filter(function (a) { return a.attend === 'no'; }).map(function (a) { return a.name; });
+        attendSummaryHtml = '<div style="margin-top:18px;"><div class="poll-list-label">参加・不参加</div>' +
+          '<p style="font-size:13px; margin:0 0 6px;">参加 <b>' + yesNames.length + '</b>人　未定 <b>' + maybeNames.length + '</b>人　不参加 <b>' + noNames.length + '</b>人</p>' +
+          '<p style="font-size:12px; color:var(--text-faint); margin:0;">参加：' + esc(yesNames.join('、') || 'なし') + '<br>未定：' + esc(maybeNames.join('、') || 'なし') + '<br>不参加：' + esc(noNames.join('、') || 'なし') + '</p></div>';
+      }
+      var rankHtml = '';
+      if (data.poll.askDates && ranked.length) {
+        rankHtml = '<div style="margin-top:18px;"><div class="poll-list-label">行ける人が多い日</div>' +
+          ranked.slice(0, 5).map(function (r, i) {
+            var total = data.answers.filter(function (a) { return a.attend !== 'no'; }).length || 1;
+            var pct = Math.round((r.o + r.s / 2) / total * 100);
+            var isFixed = data.poll.fixedCandId === r.c.id;
+            var fixBtn = r.c.date
+              ? ('<button type="button" class="btn-secondary" style="padding:6px 12px; font-size:12px;" data-action="poll-fix" data-cand="' + esc(r.c.id) + '">' + (isFixed ? '決定済み' : 'この日に決める') + '</button>')
+              : '<span style="font-size:11px; color:var(--text-faint);">日付未確定</span>';
+            return '<div class="poll-rank"><span><b>' + (i + 1) + '位</b>　' + esc(r.c.label) +
+              '　<span style="color:var(--text-faint); font-size:12px;">○' + r.o + ' △' + r.s + (r.x ? (' ×' + r.x + '（' + esc(r.xs.join('・')) + '）') : '') + '</span></span>' +
+              fixBtn + '<div class="poll-rank-bar"><i style="width:' + pct + '%;"></i></div></div>';
+          }).join('') + '</div>';
+      }
+      var replyHtml = '';
+      if (data.poll.partner && data.poll.replyTemplate) {
+        replyHtml = '<div style="margin-top:18px;"><div class="poll-list-label">相手への返事（下書き）</div>' +
+          '<div class="poll-reply-pre" id="poll-d-reply-text">' + esc(pollFillReply(data.poll.replyTemplate, data, ranked)) + '</div>' +
+          '<div style="margin-top:8px;"><button class="btn-secondary" type="button" data-action="poll-copy-reply" style="padding:8px 14px; font-size:12px;">文を写す</button></div>' +
+          '<p style="font-size:11.5px; color:var(--text-faint); margin-top:6px;">送るのはご自身で。文のひな形は「設定を変える」で直せます。</p></div>';
+      }
+      adminHtml = attendSummaryHtml + rankHtml + replyHtml +
+        '<div style="display:flex; gap:10px; margin-top:20px; flex-wrap:wrap;">' +
+        '<button class="btn-secondary" type="button" data-action="poll-edit-settings">設定を変える</button>' +
+        '<button class="btn-secondary" type="button" data-action="poll-toggle-closed">' + (data.poll.closedManually ? '受付を再開する' : '受付を締め切る') + '</button>' +
+        (data.poll.fixedCandId ? '<button class="btn-text" type="button" data-action="poll-unfix" style="color:var(--sun);">決定を取り消す</button>' : '') +
+        '</div>';
+    }
+
+    var body = document.getElementById('poll-d-body');
+    if (body) {
+      body.innerHTML = '<div>' + pills + '</div>' +
+        (data.poll.note ? ('<p style="font-size:12.5px; color:var(--text-muted); white-space:pre-wrap; margin:10px 0 0;">' + esc(data.poll.note) + '</p>') : '') +
+        answerHtml + resultsHtml + adminHtml;
+    }
+  }
+
+  function pollAttendPick(v) {
+    pollAnswerDraft.attend = (pollAnswerDraft.attend === v) ? null : v;
+    renderPollDetail();
+  }
+  function pollDatePick(c, v) {
+    if (pollAnswerDraft.dates[c] === v) delete pollAnswerDraft.dates[c];
+    else pollAnswerDraft.dates[c] = v;
+    renderPollDetail();
+  }
+  function pollDatesAllO() {
+    if (!currentPollDetail) return;
+    currentPollDetail.cands.forEach(function (c) { pollAnswerDraft.dates[c.id] = 'o'; });
+    renderPollDetail();
+  }
+
+  function submitPollAnswer() {
+    if (!currentPollDetail) return;
+    var errEl = document.getElementById('poll-d-error');
+    if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
+    var data = currentPollDetail;
+    if (data.poll.askAttend && !pollAnswerDraft.attend) {
+      if (errEl) { errEl.textContent = '参加・不参加を選んでください。'; errEl.style.display = 'block'; }
+      return;
+    }
+    if (data.poll.askDates && pollAnswerDraft.attend !== 'no' && !Object.keys(pollAnswerDraft.dates).length) {
+      if (errEl) { errEl.textContent = '都合のよい日を1つ以上選んでください。'; errEl.style.display = 'block'; }
+      return;
+    }
+    var commentEl = document.getElementById('poll-d-comment');
+    var payload = { attend: pollAnswerDraft.attend, dates: pollAnswerDraft.dates, comment: commentEl ? commentEl.value : '' };
+    fetch('/api/polls/' + encodeURIComponent(data.poll.id) + '/answer', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+    }).then(function (r) {
+      return r.json().then(function (d) { return { ok: r.ok, data: d }; });
+    }).then(function (res) {
+      if (!res.ok) {
+        var msg = (res.data && res.data.error === 'closed') ? '受付は締め切られています。' : '保存に失敗しました。時間をおいて再度お試しください。';
+        if (errEl) { errEl.textContent = msg; errEl.style.display = 'block'; }
+        return;
+      }
+      loadPolls();
+      openPollDetail(data.poll.id);
+    }).catch(function () {
+      if (errEl) { errEl.textContent = '通信エラーが発生しました。時間をおいて再度お試しください。'; errEl.style.display = 'block'; }
+    });
+  }
+
+  function deletePollAnswer() {
+    if (!currentPollDetail) return;
+    if (!window.confirm('自分の回答を消しますか？')) return;
+    var id = currentPollDetail.poll.id;
+    fetch('/api/polls/' + encodeURIComponent(id) + '/answer', { method: 'DELETE' }).then(function (r) {
+      if (!r.ok) throw new Error('failed');
+      loadPolls();
+      openPollDetail(id);
+    }).catch(function () { window.alert('削除に失敗しました。時間をおいて再度お試しください。'); });
+  }
+
+  function pollFixDate(candId) {
+    if (!currentPollDetail) return;
+    var id = currentPollDetail.poll.id;
+    fetch('/api/polls/' + encodeURIComponent(id) + '/fix', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ candId: candId })
+    }).then(function (r) {
+      if (!r.ok) throw new Error('failed');
+      loadPolls();
+      openPollDetail(id);
+      loadGoogleCalendar();
+    }).catch(function () { window.alert('日程の決定に失敗しました。時間をおいて再度お試しください。'); });
+  }
+
+  function pollToggleClosed() {
+    if (!currentPollDetail) return;
+    var data = currentPollDetail;
+    var payload = {
+      title: data.poll.title, note: data.poll.note, askAttend: data.poll.askAttend, askDates: data.poll.askDates,
+      cands: data.cands, memberIds: data.members.map(function (m) { return m.id; }),
+      dueDate: data.poll.dueDate, partner: data.poll.partner, replyTemplate: data.poll.replyTemplate,
+      closed: !data.poll.closedManually
+    };
+    fetch('/api/polls/' + encodeURIComponent(data.poll.id), {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+    }).then(function (r) {
+      if (!r.ok) throw new Error('failed');
+      loadPolls();
+      openPollDetail(data.poll.id);
+    }).catch(function () { window.alert('更新に失敗しました。時間をおいて再度お試しください。'); });
+  }
+
+  function pollCopyReply() {
+    var el = document.getElementById('poll-d-reply-text');
+    if (!el) return;
+    var text = el.innerText;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).catch(function () { window.alert('コピーできませんでした。長押しで選択してコピーしてください。'); });
+    }
+  }
 
   /* ---- event delegation: all interactive elements use data-action instead
      of inline on* attributes, so behavior is wired up here in one place ---- */
@@ -12201,6 +12871,23 @@
     else if (action === 'task-file-remove') { taskRemoveFile(parseInt(el.dataset.idx, 10)); }
     else if (action === 'task-complete') { completeTask(el.dataset.id); }
     else if (action === 'open-task-detail') { openTaskDetail(el.dataset.id); }
+    else if (action === 'open-poll-form') { openPollForm(null); }
+    else if (action === 'close-poll-form') { closePollForm(); }
+    else if (action === 'save-poll-form') { savePollForm(); }
+    else if (action === 'delete-poll-from-form') { deletePollFromForm(); }
+    else if (action === 'poll-member-group-toggle') { togglePollMemberGroup(el.dataset.group, el.dataset.checked === '1'); }
+    else if (action === 'open-poll-detail') { openPollDetail(el.dataset.id); }
+    else if (action === 'close-poll-detail') { closePollDetail(); }
+    else if (action === 'poll-edit-settings') { openPollEditFromDetail(); }
+    else if (action === 'poll-attend-pick') { pollAttendPick(el.dataset.v); }
+    else if (action === 'poll-date-pick') { pollDatePick(el.dataset.c, el.dataset.v); }
+    else if (action === 'poll-dates-all-o') { pollDatesAllO(); }
+    else if (action === 'poll-answer-save') { submitPollAnswer(); }
+    else if (action === 'poll-answer-delete') { deletePollAnswer(); }
+    else if (action === 'poll-fix') { pollFixDate(el.dataset.cand); }
+    else if (action === 'poll-unfix') { if (window.confirm('日程の決定を取り消しますか？')) pollFixDate(null); }
+    else if (action === 'poll-toggle-closed') { pollToggleClosed(); }
+    else if (action === 'poll-copy-reply') { pollCopyReply(); }
     else if (action === 'wiki-new-folder') { showWikiNewFolderForm(); }
     else if (action === 'wiki-confirm-new-folder') { confirmWikiNewFolder(); }
     else if (action === 'wiki-cancel-new-folder') { hideWikiNewFolderForm(); }
@@ -12243,11 +12930,18 @@
     else if (e.target.id === 'pt-search-assignee') { ptSearch.assignee = e.target.value; renderPtTable(); }
     else if (e.target.id === 'pt-search-bank') { ptSearch.bank = e.target.value; renderPtTable(); }
     else if (e.target.id === 'vac-search-keyword') { vacancySearchKeyword = e.target.value; renderVacancyTable(); }
+    else if (e.target.id === 'poll-f-cands') { updatePollCandsPreview(); }
   });
 
   document.addEventListener('change', function (e) {
     if (e.target.matches('[data-cal-watch]')) {
       toggleCalWatch(e.target.dataset.calWatch, e.target.checked);
+    } else if (e.target.matches('[data-poll-member]')) {
+      var pollMemberId = e.target.dataset.pollMember;
+      var pollMemberIdx = pollFormMemberIds.indexOf(pollMemberId);
+      if (e.target.checked) { if (pollMemberIdx === -1) pollFormMemberIds.push(pollMemberId); }
+      else if (pollMemberIdx !== -1) { pollFormMemberIds.splice(pollMemberIdx, 1); }
+      renderPollMemberPicker();
     } else if (e.target.id === 'pe-allday') {
       updatePeTimeRowVisibility();
     } else if (e.target.name === 'pe-repeat-mode') {

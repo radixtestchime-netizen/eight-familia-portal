@@ -26,6 +26,10 @@ database_id = "0b74a817-e0be-4fd0-85ce-35568e68f46d"
 binding = "MYOSOKU_BUCKET"
 bucket_name = "eight-familia-myosoku"
 
+# 日程アンケートの締切前日リマインド（毎日 UTC 1:00 = JST 10:00 に実行）。
+[triggers]
+crons = ["0 1 * * *"]
+
 # ログイン試行回数の制限（コードレビュー指摘8）。同一IPから60秒間に10回まで。
 # namespace_idはCloudflareアカウント内で一意であればよい値（実データの保存先ではない）。
 [[ratelimits]]
