@@ -12828,8 +12828,11 @@
     }).catch(function () { window.alert('削除に失敗しました。時間をおいて再度お試しください。'); });
   }
 
+  var pollFixBusy = false;
   function pollFixDate(candId) {
-    if (!currentPollDetail) return;
+    if (!currentPollDetail || pollFixBusy) return;
+    pollFixBusy = true;
+    document.querySelectorAll('[data-action="poll-fix"], [data-action="poll-unfix"]').forEach(function (b) { b.disabled = true; b.style.opacity = '0.5'; });
     var id = currentPollDetail.poll.id;
     fetch('/api/polls/' + encodeURIComponent(id) + '/fix', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ candId: candId })
@@ -12845,6 +12848,9 @@
     }).catch(function (err) {
       if (err && err.message === 'bad_time') { window.alert('この候補の時刻が読み取れません（終わりが始まりより前など）。「設定を変える」から候補の時刻を直してください。'); return; }
       window.alert('日程の決定に失敗しました。時間をおいて再度お試しください。');
+    }).then(function () {
+      pollFixBusy = false;
+      document.querySelectorAll('[data-action="poll-fix"], [data-action="poll-unfix"]').forEach(function (b) { b.disabled = false; b.style.opacity = ''; });
     });
   }
 

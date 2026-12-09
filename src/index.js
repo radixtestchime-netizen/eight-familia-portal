@@ -2586,7 +2586,31 @@ async function handleApi(pathname, request, env, authedUserId) {
       try { pollUpdateData = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
       if (!pollUpdateData || !String(pollUpdateData.title || '').trim()) return json({ error: 'invalid_request' }, 400);
       var puAskAttend = !!pollUpdateData.askAttend;
-      var puCands = cleanPollCandsInput(pollUpdateData.cands);
+      /* 設定を保存し直しても、文字が同じ候補は前と同じIDを使う（集まった○△×と決定を消さない）。
+       * 送られてきたIDは、このアンケートの候補の物だけ受け付ける。 */
+      var puOldCandsResult = await env.DB.prepare('SELECT id, label FROM poll_cands WHERE pollId = ?').bind(id).all();
+      var puOldCands = puOldCandsResult.results || [];
+      var puOldById = {};
+      puOldCands.forEach(function (c) { puOldById[c.id] = c; });
+      var puUsedIds = {};
+      var puInCands = Array.isArray(pollUpdateData.cands) ? pollUpdateData.cands : [];
+      var puLabelOf = function (c) { return String((c && c.label) || '').trim().slice(0, 60); };
+      /* 1回目：送られてきたIDは、文字が前と同じ時だけ使う（日時を変えた候補は新しい候補として扱い、
+       * その候補への○△×と決定は引き継がない＝古い日時の予定を残さない）。 */
+      var puRawCands = puInCands.map(function (c) {
+        var cc = { label: c && c.label, date: c && c.date, id: null };
+        var old = (c && typeof c.id === 'string') ? puOldById[c.id] : null;
+        if (old && !puUsedIds[old.id] && old.label === puLabelOf(c)) { cc.id = old.id; puUsedIds[old.id] = true; }
+        return cc;
+      });
+      /* 2回目：IDの無い候補は、まだ使われていない同じ文字の候補のIDを引き継ぐ */
+      puRawCands.forEach(function (cc) {
+        if (cc.id) return;
+        var lbl = puLabelOf(cc);
+        var hit = puOldCands.filter(function (o) { return o.label === lbl && !puUsedIds[o.id]; })[0];
+        if (hit) { cc.id = hit.id; puUsedIds[hit.id] = true; }
+      });
+      var puCands = cleanPollCandsInput(puRawCands);
       var puAskDates = !!pollUpdateData.askDates && puCands.length > 0;
       if (!puAskAttend && !puAskDates) return json({ error: 'invalid_request' }, 400);
       var puAllUsersResult = await env.DB.prepare('SELECT id FROM users').all();
@@ -2600,7 +2624,7 @@ async function handleApi(pathname, request, env, authedUserId) {
       var puNewFixedCandId = (pollRow.fixedCandId && puValidCandIds[pollRow.fixedCandId]) ? pollRow.fixedCandId : null;
       var puClosed = typeof pollUpdateData.closed === 'boolean' ? pollUpdateData.closed : !!pollRow.closed;
 
-      await env.DB.prepare(
+      var puUpdateStmt = env.DB.prepare(
         'UPDATE polls SET title = ?, note = ?, askAttend = ?, askDates = ?, dueDate = ?, partner = ?, replyTemplate = ?, closed = ?, fixedCandId = ?, updatedAt = ? WHERE id = ?'
       ).bind(
         String(pollUpdateData.title).trim().slice(0, 80),
@@ -2611,22 +2635,23 @@ async function handleApi(pathname, request, env, authedUserId) {
         String(pollUpdateData.replyTemplate || '').slice(0, 2000),
         puClosed ? 1 : 0, puNewFixedCandId,
         puNow, id
-      ).run();
+      );
 
       /* 候補日・答える人は、一旦すべて削除してから入れ直す。既存の投票(poll_answers)は
        * そのまま残し、消えた候補へのJSON上の投票は以後の集計では候補一覧に無いIDとして
        * 単に無視される（表示側は候補一覧にある物だけを数えるため）。 */
-      await env.DB.batch([
-        env.DB.prepare('DELETE FROM poll_cands WHERE pollId = ?').bind(id),
-        env.DB.prepare('DELETE FROM poll_members WHERE pollId = ?').bind(id)
-      ]);
+      /* 設定の更新・候補と答える人の入れ直しは1つのまとまりで行う（途中で失敗しても半端に消えない） */
       var puInsStmts = puCands.map(function (c) {
         return env.DB.prepare('INSERT INTO poll_cands (id, pollId, label, date, sort) VALUES (?, ?, ?, ?, ?)')
           .bind(c.id, id, c.label, c.date, c.sort);
       }).concat(puMemberIds.map(function (uid) {
         return env.DB.prepare('INSERT INTO poll_members (pollId, userId) VALUES (?, ?)').bind(id, uid);
       }));
-      if (puInsStmts.length) await env.DB.batch(puInsStmts);
+      await env.DB.batch([
+        puUpdateStmt,
+        env.DB.prepare('DELETE FROM poll_cands WHERE pollId = ?').bind(id),
+        env.DB.prepare('DELETE FROM poll_members WHERE pollId = ?').bind(id)
+      ].concat(puInsStmts));
 
       /* 決定済みの日程を取り消す形になった場合は、連動して作っていたportal_eventsも削除する。 */
       if (pollRow.fixedEventId && !puNewFixedCandId) {
@@ -2716,6 +2741,10 @@ async function handleApi(pathname, request, env, authedUserId) {
       var fixCandRow = await env.DB.prepare('SELECT * FROM poll_cands WHERE id = ? AND pollId = ?').bind(fixCandId, id).first();
       if (!fixCandRow) return json({ error: 'not_found' }, 404);
       if (!fixCandRow.date) return json({ error: 'no_date' }, 400);
+      /* 同じ枠で決定済みなら何もしない（連打や再送で予定・通知を二重にしない） */
+      if (pollRow.fixedCandId === fixCandId && pollRow.fixedEventId) {
+        return json({ ok: true, fixedCandId: fixCandId, fixedEventId: pollRow.fixedEventId, unchanged: true });
+      }
       /* 時刻の確認は、前の予定を消すより先に済ませる（失敗した時に元の予定を残すため） */
       var fixTime = parsePollCandTimeRange(fixCandRow.label);
       var fixStart = fixTime ? fixTime.startTime : null;
@@ -2732,11 +2761,17 @@ async function handleApi(pathname, request, env, authedUserId) {
         }
       }
 
-      var fixAnswersResult = await env.DB.prepare('SELECT userId, attend FROM poll_answers WHERE pollId = ?').bind(id).all();
+      /* 予定に入れるのは、今の「答える人」のうち、参加と答え（参加を聞く時）、決めた枠に×を付けていない人。 */
+      var fixAnswersResult = await env.DB.prepare(
+        'SELECT pa.userId AS userId, pa.attend AS attend, pa.dates AS dates FROM poll_answers pa JOIN poll_members pm ON pm.pollId = pa.pollId AND pm.userId = pa.userId WHERE pa.pollId = ?'
+      ).bind(id).all();
       var fixAnswerRows = fixAnswersResult.results || [];
-      var fixParticipantIds = pollRow.askAttend
-        ? fixAnswerRows.filter(function (r) { return r.attend === 'yes'; }).map(function (r) { return r.userId; })
-        : fixAnswerRows.map(function (r) { return r.userId; });
+      var fixParticipantIds = fixAnswerRows.filter(function (r) {
+        if (pollRow.askAttend && r.attend !== 'yes') return false;
+        var dv = null;
+        try { dv = (JSON.parse(r.dates || '{}') || {})[fixCandId]; } catch (e) { dv = null; }
+        return dv !== 'x';
+      }).map(function (r) { return r.userId; });
       if (fixParticipantIds.indexOf(pollRow.creatorId) === -1) fixParticipantIds.push(pollRow.creatorId);
       var fixUniqueIds = fixParticipantIds.filter(function (v, i, arr) { return arr.indexOf(v) === i; });
       var fixNamesById = await lookupUserNames(env, fixUniqueIds);
