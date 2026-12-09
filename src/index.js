@@ -2716,6 +2716,12 @@ async function handleApi(pathname, request, env, authedUserId) {
       var fixCandRow = await env.DB.prepare('SELECT * FROM poll_cands WHERE id = ? AND pollId = ?').bind(fixCandId, id).first();
       if (!fixCandRow) return json({ error: 'not_found' }, 404);
       if (!fixCandRow.date) return json({ error: 'no_date' }, 400);
+      /* 時刻の確認は、前の予定を消すより先に済ませる（失敗した時に元の予定を残すため） */
+      var fixTime = parsePollCandTimeRange(fixCandRow.label);
+      var fixStart = fixTime ? fixTime.startTime : null;
+      var fixEnd = fixTime ? (fixTime.endTime || addOneHourHHMM(fixTime.startTime)) : null;
+      if (fixTime && !fixTime.endTime && fixEnd <= fixStart) fixEnd = '23:59';
+      if (fixTime && (fixTime.bad || fixEnd <= fixStart)) return json({ error: 'bad_time' }, 400);
 
       /* 既に決定済みの予定があれば、先に消してから作り直す（決め直しても二重に作らない）。 */
       if (pollRow.fixedEventId) {
@@ -2737,11 +2743,6 @@ async function handleApi(pathname, request, env, authedUserId) {
       var fixParticipants = fixUniqueIds.map(function (pid) { return { id: pid, name: fixNamesById[pid] || '' }; });
 
       var fixMemo = '日程アンケート「' + pollRow.title + '」で決定した日程です。';
-      var fixTime = parsePollCandTimeRange(fixCandRow.label);
-      var fixStart = fixTime ? fixTime.startTime : null;
-      var fixEnd = fixTime ? (fixTime.endTime || addOneHourHHMM(fixTime.startTime)) : null;
-      if (fixTime && !fixTime.endTime && fixEnd <= fixStart) fixEnd = '23:59';
-      if (fixTime && (fixTime.bad || fixEnd <= fixStart)) return json({ error: 'bad_time' }, 400);
       var fixAllDay = !fixTime;
       var fixWhenText = fixCandRow.label || fixCandRow.date;
       var fixEventRowForGoogle = {

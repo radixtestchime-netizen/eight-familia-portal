@@ -12605,11 +12605,15 @@
     });
   }
 
-  /* 参加しない人を除いた回答者「全員」が○の候補（1人以上答えている時だけ） */
+  /* 答える人が全員答え終わっていて、参加しない人を除いた全員が○の候補。
+   * 回答がそろっていないうちは「全員○」と言わない（1人だけ答えて○でも全員○に見えるため）。 */
   function pollAllOCandIds(data, ranked) {
     var n = data.answers.filter(function (a) { return a.attend !== 'no'; }).length;
     var ids = {};
-    if (!n) return ids;
+    var answeredIds = {};
+    data.answers.forEach(function (a) { answeredIds[a.userId || a.id] = true; });
+    var waiting = (data.members || []).filter(function (m) { return !answeredIds[m.id]; }).length;
+    if (!n || waiting > 0) return ids;
     ranked.forEach(function (r) { if (r.o === n) ids[r.c.id] = true; });
     return ids;
   }
