@@ -1642,6 +1642,26 @@ async function setWorkflowRequestHidden(env, id, userId, list, hidden) {
 var POLL_DATE_VOTE_VALUES = ['o', 's', 'x'];
 var POLL_ATTEND_VALUES = ['yes', 'maybe', 'no'];
 
+/* 候補の文字（例「12/15（火） 9:00〜10:00」「14時〜」）から開始・終了の時刻を読む。
+ * 時刻が無ければ null（従来どおり終日の予定にする）。 */
+function parsePollCandTimeRange(label) {
+  var s = String(label || '').replace(/[０-９]/g, function (ch) { return String.fromCharCode(ch.charCodeAt(0) - 0xFEE0); }).replace(/：/g, ':');
+  s = s.replace(/^\s*(?:\d{4}[\/\-年.])?\s*\d{1,2}[\/\-月.]\d{1,2}日?/, '');
+  var re = /(午前|午後|AM|PM|am|pm)?\s*(\d{1,2})(?::(\d{2})|時(?:(\d{1,2})分?|半)?)/g;
+  var times = [], m, pm = false;
+  while ((m = re.exec(s)) && times.length < 2) {
+    if (m[1]) pm = /午後|PM|pm/.test(m[1]);
+    var h = parseInt(m[2], 10);
+    if (pm && h < 12) h += 12;
+    var mi = m[3] != null ? parseInt(m[3], 10) : (m[4] != null ? parseInt(m[4], 10) : (/半$/.test(m[0]) ? 30 : 0));
+    if (h > 23 || mi > 59) continue;
+    times.push((h < 10 ? '0' : '') + h + ':' + (mi < 10 ? '0' : '') + mi);
+  }
+  if (!times.length) return null;
+  /* 終わりが始まりより前・同じ（例 10:00〜9:00）は、勝手に直さず「読めない」として返す */
+  return { startTime: times[0], endTime: times[1] || null, bad: !!(times[1] && times[1] <= times[0]) };
+}
+
 function cleanPollCandsInput(raw) {
   var arr = Array.isArray(raw) ? raw : [];
   var seen = {};
@@ -2717,9 +2737,16 @@ async function handleApi(pathname, request, env, authedUserId) {
       var fixParticipants = fixUniqueIds.map(function (pid) { return { id: pid, name: fixNamesById[pid] || '' }; });
 
       var fixMemo = '日程アンケート「' + pollRow.title + '」で決定した日程です。';
+      var fixTime = parsePollCandTimeRange(fixCandRow.label);
+      var fixStart = fixTime ? fixTime.startTime : null;
+      var fixEnd = fixTime ? (fixTime.endTime || addOneHourHHMM(fixTime.startTime)) : null;
+      if (fixTime && !fixTime.endTime && fixEnd <= fixStart) fixEnd = '23:59';
+      if (fixTime && (fixTime.bad || fixEnd <= fixStart)) return json({ error: 'bad_time' }, 400);
+      var fixAllDay = !fixTime;
+      var fixWhenText = fixCandRow.label || fixCandRow.date;
       var fixEventRowForGoogle = {
         creatorId: pollRow.creatorId, googleEventId: null, title: pollRow.title,
-        eventDate: fixCandRow.date, startTime: null, endTime: null, allDay: true,
+        eventDate: fixCandRow.date, startTime: fixStart, endTime: fixEnd, allDay: fixAllDay,
         location: '', memo: fixMemo
       };
       var fixEmails = await lookupUserEmails(env, fixUniqueIds.filter(function (pid) { return pid !== pollRow.creatorId; }));
@@ -2735,7 +2762,7 @@ async function handleApi(pathname, request, env, authedUserId) {
         'creatorId', 'creatorName', 'participantsJson', 'createdAt', 'updatedAt'];
       var fixInsertSql = 'INSERT INTO portal_events (' + fixCols.join(', ') + ') VALUES (' + fixCols.map(function () { return '?'; }).join(', ') + ')';
       await env.DB.prepare(fixInsertSql).bind(
-        fixEventId, pollRow.title, fixCandRow.date, null, null, 1, '', fixMemo, 0, null, null,
+        fixEventId, pollRow.title, fixCandRow.date, fixStart, fixEnd, fixAllDay ? 1 : 0, '', fixMemo, 0, null, null,
         pollRow.creatorId, pollRow.creatorName || fixNamesById[pollRow.creatorId] || '', JSON.stringify(fixParticipants), fixNow, fixNow
       ).run();
       if (fixGoogleEventId) {
@@ -2753,7 +2780,7 @@ async function handleApi(pathname, request, env, authedUserId) {
         try {
           await sendPushToUsers(env, fixNotifyIds, {
             title: '日程アンケートの日程が決まりました',
-            body: '「' + pollRow.title + '」は ' + fixCandRow.date + ' に決まりました。',
+            body: '「' + pollRow.title + '」は ' + fixWhenText + ' に決まりました。',
             url: '/?openPoll=' + encodeURIComponent(id)
           });
         } catch (e) { /* プッシュ通知の失敗は日程決定に影響させない */ }
@@ -2761,7 +2788,7 @@ async function handleApi(pathname, request, env, authedUserId) {
           await createNotifications(
             env, fixNotifyIds, 'poll_fixed',
             '日程アンケートの日程が決まりました',
-            '「' + pollRow.title + '」は ' + fixCandRow.date + ' に決まりました。',
+            '「' + pollRow.title + '」は ' + fixWhenText + ' に決まりました。',
             '/?openPoll=' + encodeURIComponent(id)
           );
         } catch (e) { /* お知らせ記録の失敗は日程決定に影響させない */ }
