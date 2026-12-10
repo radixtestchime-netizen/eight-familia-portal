@@ -16,6 +16,22 @@ const PROPERTY_FIELDS = [
 
 /* quickLinks: 「よく使うリンク」をユーザーごとに追加・削除できるようにするための項目。
  * {title, url}[] をJSON文字列として1列（TEXT）に保存する。 */
+/* 同僚がGoogle側で非公開にした予定の番号。見つけた時点ですぐ覚え、消さない。
+ * ポータル側を非公開にそろえる書き込みの前・失敗した時・書き込みと一覧の取得が重なった時でも、
+ * /api/portal-events が中身を返さないようにするための控え（同じ処理の器の中だけ）。
+ * ポータル側は一度非公開になると公開に戻さないので、消さなくても表示は食い違わない。 */
+const PRIVATE_GID_FALLBACK = new Set();
+/* 招待された人のGoogleにも同じ番号の予定があるので、「作った人」と番号の組で覚える */
+function rememberPrivateGids(creatorId, gids) {
+  (gids || []).forEach(function (g) { if (g && creatorId) PRIVATE_GID_FALLBACK.add(creatorId + '|' + g); });
+}
+function forgetPrivateGid(creatorId, gid) {
+  if (creatorId && gid) PRIVATE_GID_FALLBACK.delete(creatorId + '|' + gid);
+}
+function isRememberedPrivateGid(creatorId, gid) {
+  return !!gid && !!creatorId && PRIVATE_GID_FALLBACK.has(creatorId + '|' + gid);
+}
+
 const USER_EDITABLE_FIELDS = ['department', 'role', 'quickLinks', 'title', 'workflowLastSeenAt', 'themeAccent', 'themeBg', 'calendarColor', 'calendarWatchIds', 'calendarViewMode', 'notifyEmail'];
 
 const PROGRESS_FIELDS = [
@@ -983,6 +999,9 @@ function portalEventToGoogleBody(ev, attendeeEmails) {
   if (attendeeEmails && attendeeEmails.length) {
     body.attendees = attendeeEmails.map(function (email) { return { email: email }; });
   }
+  /* Google側で非公開にした予定（ポータル側も非公開にそろえた予定）を直す時は、Google側も非公開のまま保つ。
+   * PUTで送るので、ここで指定しないとGoogle側の「非公開」が外れてしまう。 */
+  if (ev.isPrivate) body.visibility = 'private';
   return body;
 }
 
@@ -3406,6 +3425,7 @@ async function handleApi(pathname, request, env, authedUserId) {
       /* 同僚の予定を見る時は、Google側で「非公開」にした予定の中身を出さない
        * （いつ予定があるかだけ分かるよう「予定あり」に差し替える。ポータルの非公開の予定と同じ扱い）。 */
       var calViewingOther = viewUserId !== authedUserId;
+      var calPrivateGids = [];
       var events = (evData.items || []).map(function (ev) {
         var calHide = calViewingOther && (ev.visibility === 'private' || ev.visibility === 'confidential');
         return {
@@ -3420,7 +3440,7 @@ async function handleApi(pathname, request, env, authedUserId) {
       /* 同僚の予定を見る時も、Google側で非公開になっているのにポータル側が公開のままの予定を
        * 非公開にそろえる（本人がカレンダーを開くのを待たずに、ポータルの予定一覧から中身が見えないように）。 */
       if (calViewingOther) {
-        var calPrivateGids = (evData.items || []).filter(function (ev) {
+        calPrivateGids = (evData.items || []).filter(function (ev) {
           return ev.id && (ev.visibility === 'private' || ev.visibility === 'confidential');
         }).map(function (ev) { return ev.id; });
         if (calPrivateGids.length) {
@@ -3434,7 +3454,14 @@ async function handleApi(pathname, request, env, authedUserId) {
             );
             calPrivStmts.push(cpStmt.bind.apply(cpStmt, [viewUserId].concat(cpChunk)));
           }
-          try { await env.DB.batch(calPrivStmts); } catch (e) { /* そろえられなくても表示は続ける（次の表示でもう一度そろえる） */ }
+          /* 失敗したら1回だけやり直す。それでも失敗した時は、下の返事に非公開の一覧を付けて、
+           * 画面側でもポータルの予定を「予定あり」に伏せる（書き込みの失敗で中身が見えないように）。 */
+          rememberPrivateGids(viewUserId, calPrivateGids);
+          try { await env.DB.batch(calPrivStmts); }
+          catch (e) {
+            try { await env.DB.batch(calPrivStmts); }
+            catch (e2) { /* サーバーの控えと画面側で伏せる。次にカレンダーを開いた時にもう一度そろえる */ }
+          }
         }
       }
       /* 「primary」カレンダー以外（本人がGoogle側で追加した別のカレンダー、
@@ -3569,7 +3596,7 @@ async function handleApi(pathname, request, env, authedUserId) {
         }
         if (reconcileStmts.length) await env.DB.batch(reconcileStmts);
       } catch (e) { /* 突き合わせに失敗しても予定取得自体は継続する */ }
-      return json({ connected: true, email: calUser.googleEmail, events: events, viewingUserId: viewUserId, viewingUserName: calUser.name, isSelf: viewUserId === authedUserId });
+      return json({ connected: true, email: calUser.googleEmail, events: events, viewingUserId: viewUserId, viewingUserName: calUser.name, isSelf: viewUserId === authedUserId, privateGoogleEventIds: calPrivateGids });
     }
     if (request.method === 'DELETE' && !id) {
       await env.DB.prepare(
@@ -3607,14 +3634,16 @@ async function handleApi(pathname, request, env, authedUserId) {
         var isOwnerOrInvited = ev.creatorId === authedUserId || ev.participants.some(function (p) { return p.id === authedUserId; });
         if (isOwnerOrInvited) { ev.isRedacted = false; return ev; }
         if (peWatchIds.indexOf(ev.creatorId) === -1) return null; // 表示対象外
-        if (!ev.isPrivate) { ev.isRedacted = false; return ev; }
+        if (!ev.isPrivate && !isRememberedPrivateGid(ev.creatorId, ev.googleEventId)) { ev.isRedacted = false; return ev; }
         /* 非公開：いつ予定があるかだけ分かるように、内容は「予定あり」に差し替える */
         return {
           id: ev.id, eventDate: ev.eventDate, startTime: ev.startTime, endTime: ev.endTime, allDay: ev.allDay,
           title: '予定あり', location: '', memo: '', tag: null,
           creatorId: ev.creatorId, creatorName: ev.creatorName,
           participants: [], isPrivate: true, isRedacted: true,
-          googleEventId: null, googleSynced: false,
+          /* Googleの予定の番号は中身を含まない。残しておかないと、画面でGoogle側から来た同じ予定と
+           * 重ねられず「予定あり」が2つ並ぶ。 */
+          googleEventId: ev.googleEventId || null, googleSynced: !!ev.googleSynced,
           createdAt: ev.createdAt, updatedAt: ev.updatedAt
         };
       }).filter(Boolean);
@@ -3708,7 +3737,7 @@ async function handleApi(pathname, request, env, authedUserId) {
       });
     }
     if (request.method === 'PUT' && id) {
-      var peExisting = await env.DB.prepare('SELECT creatorId FROM portal_events WHERE id = ?').bind(id).first();
+      var peExisting = await env.DB.prepare('SELECT creatorId, isPrivate, googleEventId FROM portal_events WHERE id = ?').bind(id).first();
       if (!peExisting) return json({ error: 'not_found' }, 404);
       if (peExisting.creatorId !== authedUserId) return json({ error: 'forbidden' }, 403);
       var peUpdateData;
@@ -3718,7 +3747,19 @@ async function handleApi(pathname, request, env, authedUserId) {
       }
       await updatePortalEvent(env, id, peUpdateData, authedUserId);
       var updatedRow = parsePortalEventRow(await env.DB.prepare('SELECT * FROM portal_events WHERE id = ?').bind(id).first());
-      /* 非公開に変更された場合：すでにGoogle側へ反映済みなら削除して追従させ、
+      /* 公開に戻した予定は、同僚の表示で伏せるための控えからも外す */
+      if (!updatedRow.isPrivate) forgetPrivateGid(authedUserId, updatedRow.googleEventId);
+      /* もとから非公開で、Googleの予定とつながっている予定（＝本人がGoogle側で非公開にした予定）：
+       * Googleから消さず、Google側も非公開のまま内容だけ直す。 */
+      if (updatedRow.isPrivate && updatedRow.googleEventId && peExisting.isPrivate && peExisting.googleEventId) {
+        var privEmails = await lookupUserEmails(env, updatedRow.participants.map(function (p) { return p.id; }).filter(function (pid) { return pid !== authedUserId; }));
+        var privSync = await syncPortalEventToGoogle(env, 'update', updatedRow, privEmails);
+        if (privSync.googleEventId && privSync.googleEventId !== updatedRow.googleEventId) {
+          await env.DB.prepare('UPDATE portal_events SET googleEventId = ? WHERE id = ?').bind(privSync.googleEventId, id).run();
+        }
+        return json({ id: id, googleSynced: privSync.synced });
+      }
+      /* ポータルで非公開に変更された場合：すでにGoogle側へ反映済みなら削除して追従させ、
        * 以後はGoogleカレンダーには反映しない（内容が漏れないようにするため）。 */
       if (updatedRow.isPrivate) {
         if (updatedRow.googleEventId) {

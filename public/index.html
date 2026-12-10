@@ -4440,6 +4440,18 @@
      * 一時的にまだ表示されてしまうことがあるため）。 */
     return Promise.all(fetches).then(function (calResults) {
       return loadPortalEvents().then(function () {
+        /* 同僚がGoogle側で非公開にした予定は、ポータルの予定でも「予定あり」に伏せる
+         * （サーバー側で非公開にそろえるのが失敗した時の備え）。 */
+        (calResults || []).forEach(function (cr) {
+          if (!cr || cr.isSelf || !cr.viewingUserId || !Array.isArray(cr.privateGoogleEventIds) || !cr.privateGoogleEventIds.length) return;
+          portalEventsData.forEach(function (pe) {
+            if (pe.creatorId === cr.viewingUserId && pe.googleEventId && cr.privateGoogleEventIds.indexOf(pe.googleEventId) !== -1 && !pe.isRedacted) {
+              var mine = currentUser && (pe.creatorId === currentUser._id || (pe.participants || []).some(function (p) { return p.id === currentUser._id; }));
+              if (mine) return;
+              pe.title = '予定あり'; pe.location = ''; pe.memo = ''; pe.tag = null; pe.participants = []; pe.isRedacted = true; pe.isPrivate = true;
+            }
+          });
+        });
         renderCalendar(calResults);
         renderCalWatchSummary();
       });
@@ -8044,9 +8056,9 @@
          （月表示で仮表示）ため、保存された設定と異なる場合はここで切り替える。 */
       var savedViewMode = u.calendarViewMode;
       if (savedViewMode && (savedViewMode === 'day' || savedViewMode === 'week' || savedViewMode === 'month') && savedViewMode !== calViewMode) {
+        /* カレンダーの読み込みは、最初の読み込みの所（自分の情報と同僚の一覧がそろった後）で行う */
         calViewMode = savedViewMode;
         calUpdateViewModeButtons();
-        loadGoogleCalendar();
       } else {
         calUpdateViewModeButtons();
       }
@@ -8771,8 +8783,14 @@
       }
       renderAdminRows();
       if (currentUser) {
+        /* 一覧の行には本人だけの設定（表示する同僚・カレンダーの表示・色など）が入っていないので、
+         * 置き換えると設定が消えて、表示する同僚のGoogleの予定が読まれなくなる。足し合わせる。 */
         var fresh = findUser(currentUser._id);
-        if (fresh) currentUser = fresh;
+        if (fresh) {
+          var merged = Object.assign({}, currentUser);
+          Object.keys(fresh).forEach(function (k) { if (fresh[k] !== undefined) merged[k] = fresh[k]; });
+          currentUser = merged;
+        }
         updateUserChip();
         renderLinksGrid();
       }
@@ -12218,7 +12236,11 @@
   }
 
   function initPropertiesCapabilities() {
-    loadMe().then(function () { loadWorkflowRequests(); loadWorkflowDrafts(); });
+    /* カレンダーは「自分の情報（表示する同僚の設定）」と「同僚の一覧（Google連携の有無）」が
+     * そろってから読む。先に読むと、表示する同僚のGoogleの予定が最初の表示で読まれず、
+     * Google側で非公開にした予定をポータル側でもそろえる処理も走らない。 */
+    var initMePromise = loadMe();
+    initMePromise.then(function () { loadWorkflowRequests(); loadWorkflowDrafts(); });
     loadWorkflowRouteDefaults();
     loadTasks();
     loadPolls();
@@ -12233,7 +12255,7 @@
     buildAllDealGroups();
     buildAllCustGroups();
     buildAllPtGroups();
-    loadUsers();
+    var initUsersPromise = loadUsers();
     loadProperties().then(function () { renderProgressPropertySelect(); });
     loadProgress();
     loadProperties2();
@@ -12241,7 +12263,9 @@
     loadCustomers();
     loadPtDeals();
     loadVacancies();
-    loadGoogleCalendar();
+    Promise.all([initMePromise, initUsersPromise]).catch(function () { /* 片方が失敗してもカレンダーは読む */ }).then(function () {
+      loadGoogleCalendar();
+    });
   }
   initPropertiesCapabilities();
 
