@@ -969,18 +969,25 @@ async function syncPortalEventToGoogle(env, action, eventRow, attendeeEmails) {
   var creator = await env.DB.prepare(
     'SELECT id, googleAccessToken, googleRefreshToken, googleTokenExpiry FROM users WHERE id = ?'
   ).bind(eventRow.creatorId).first();
-  if (!creator || !creator.googleRefreshToken) return { synced: false, googleEventId: null };
+  if (!creator || !creator.googleRefreshToken) return { synced: false, googleEventId: null, reason: 'not_connected' };
   var accessToken = await getValidGoogleAccessToken(env, creator);
-  if (!accessToken) return { synced: false, googleEventId: null };
+  if (!accessToken) return { synced: false, googleEventId: null, reason: 'token_error' };
 
   if (action === 'delete') {
     if (!eventRow.googleEventId) return { synced: true, googleEventId: null };
+    /* 失敗してもポータル側の削除は続行するが、失敗したことは呼び出し側に返す
+     * （Googleに古い予定が残ったまま気づけない、を防ぐ）。もう無い予定(404/410)は成功扱い。 */
     try {
-      await fetch(
+      var delRes = await fetch(
         'https://www.googleapis.com/calendar/v3/calendars/primary/events/' + encodeURIComponent(eventRow.googleEventId) + '?sendUpdates=all',
         { method: 'DELETE', headers: { Authorization: 'Bearer ' + accessToken } }
       );
-    } catch (e) { /* ベストエフォート：失敗してもポータル側の削除は続行する */ }
+      if (!delRes.ok && delRes.status !== 404 && delRes.status !== 410) {
+        return { synced: false, googleEventId: eventRow.googleEventId, reason: 'failed' };
+      }
+    } catch (e) {
+      return { synced: false, googleEventId: eventRow.googleEventId, reason: 'failed' };
+    }
     return { synced: true, googleEventId: null };
   }
 
@@ -1000,12 +1007,12 @@ async function syncPortalEventToGoogle(env, action, eventRow, attendeeEmails) {
       body: JSON.stringify(body)
     });
   } catch (e) {
-    return { synced: false, googleEventId: eventRow.googleEventId || null };
+    return { synced: false, googleEventId: eventRow.googleEventId || null, reason: 'failed' };
   }
   if (!res.ok) {
     /* 書き込み権限不足（旧スコープのまま再連携していない）など。
      * ポータル内の予定はそのまま保持し、次回保存時に再度同期を試みる。 */
-    return { synced: false, googleEventId: eventRow.googleEventId || null };
+    return { synced: false, googleEventId: eventRow.googleEventId || null, reason: 'failed' };
   }
   var data = await res.json();
   return { synced: true, googleEventId: data.id || null };
@@ -1712,11 +1719,74 @@ async function loadPollDetail(env, pollId) {
 }
 
 /* 締切日(dueDate)を過ぎている場合も、管理画面の「受付を締め切る」(closed列)と
- * 同様に回答を受け付けない状態として扱う（日付のみの比較のため、当日中は回答可）。 */
+ * 同様に回答を受け付けない状態として扱う（日付のみの比較のため、当日中は回答可）。
+ * 「今日」は日本時間で数える（世界時で数えると、締切の翌日0〜9時も回答できてしまう）。 */
+function jstTodayYmd() {
+  return new Date(Date.now() + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
 function isPollDuePassed(poll) {
   if (!poll.dueDate) return false;
-  var today = new Date().toISOString().slice(0, 10);
-  return today > poll.dueDate;
+  return jstTodayYmd() > poll.dueDate;
+}
+function isPollClosedNow(poll) {
+  return !!poll.closed || isPollDuePassed(poll);
+}
+
+/* Googleに予定があったのに消せなかった（失敗・未連携・鍵切れ）か。もともとGoogleに無い予定は対象外。 */
+function googleDeleteLeftOver(row, res) {
+  return !!(row && row.googleEventId) && !(res && res.synced);
+}
+
+/* 日程アンケートで決めた予定に入れる人：今の「答える人」のうち、参加と答え（参加を聞く時）、
+ * 決めた枠に×を付けていない人。作る人は必ず入れる。 */
+async function computePollFixParticipants(env, pollRow, candId) {
+  var answersResult = await env.DB.prepare(
+    'SELECT pa.userId AS userId, pa.attend AS attend, pa.dates AS dates FROM poll_answers pa JOIN poll_members pm ON pm.pollId = pa.pollId AND pm.userId = pa.userId WHERE pa.pollId = ?'
+  ).bind(pollRow.id).all();
+  var ids = (answersResult.results || []).filter(function (r) {
+    if (pollRow.askAttend && r.attend !== 'yes') return false;
+    var dv = null;
+    try { dv = (JSON.parse(r.dates || '{}') || {})[candId]; } catch (e) { dv = null; }
+    return dv !== 'x';
+  }).map(function (r) { return r.userId; });
+  if (ids.indexOf(pollRow.creatorId) === -1) ids.push(pollRow.creatorId);
+  var uniqueIds = ids.filter(function (v, i, arr) { return arr.indexOf(v) === i; });
+  var namesById = await lookupUserNames(env, uniqueIds);
+  return {
+    ids: uniqueIds,
+    namesById: namesById,
+    participants: uniqueIds.map(function (pid) { return { id: pid, name: namesById[pid] || '' }; })
+  };
+}
+
+/* 決めた後に回答（参加・○△×）が変わったら、決めた予定の参加者とGoogleの招待を合わせ直す。
+ * 戻り値の googleSync：'none'（Google連動なし・変化なし）/'ok'/'not_connected'/'token_error'/'failed' */
+async function refreshPollFixedEventParticipants(env, pollRow) {
+  if (!pollRow.fixedCandId || !pollRow.fixedEventId) return { updated: false, googleSync: 'none' };
+  var evRow = await env.DB.prepare('SELECT * FROM portal_events WHERE id = ?').bind(pollRow.fixedEventId).first();
+  if (!evRow) return { updated: false, googleSync: 'none' };
+  var calc = await computePollFixParticipants(env, pollRow, pollRow.fixedCandId);
+  var oldIds = [];
+  try { oldIds = (JSON.parse(evRow.participantsJson || '[]') || []).map(function (p) { return p && p.id; }).filter(Boolean); } catch (e) { oldIds = []; }
+  var same = oldIds.length === calc.ids.length && calc.ids.every(function (pid) { return oldIds.indexOf(pid) !== -1; });
+  if (same) return { updated: false, googleSync: 'none' };
+  /* 先にGoogleへ反映し、うまくいった時（またはGoogleと連動していない・作った人が未連携の時）だけ
+   * ポータルの参加者を書き換える。途中で失敗したら何も書き換えない＝参加者が違うままなので、
+   * 次の回答・設定の保存でもう一度合わせ直しを試す。 */
+  var googleSync = 'none';
+  if (evRow.googleEventId) {
+    var syncRes;
+    try {
+      var emails = await lookupUserEmails(env, calc.ids.filter(function (pid) { return pid !== pollRow.creatorId; }));
+      syncRes = await syncPortalEventToGoogle(env, 'update', evRow, emails);
+    } catch (e) { syncRes = { synced: false, reason: 'failed' }; }
+    if (syncRes.synced) googleSync = 'ok';
+    else if (syncRes.reason === 'not_connected') googleSync = 'not_connected';
+    else return { updated: false, googleSync: syncRes.reason || 'failed' };
+  }
+  await env.DB.prepare('UPDATE portal_events SET participantsJson = ?, updatedAt = ? WHERE id = ?')
+    .bind(JSON.stringify(calc.participants), new Date().toISOString(), evRow.id).run();
+  return { updated: true, googleSync: googleSync };
 }
 
 async function canAccessPoll(env, poll, userId, isAdmin) {
@@ -2617,6 +2687,8 @@ async function handleApi(pathname, request, env, authedUserId) {
       var puValidUserIds = (puAllUsersResult.results || []).map(function (u) { return u.id; });
       var puMemberIds = cleanPollMemberIdsInput(pollUpdateData.memberIds, puValidUserIds);
       var puNow = new Date().toISOString();
+      var puOldMembersResult = await env.DB.prepare('SELECT userId FROM poll_members WHERE pollId = ?').bind(id).all();
+      var puOldMemberIds = (puOldMembersResult.results || []).map(function (r) { return r.userId; });
       var puValidCandIds = {};
       puCands.forEach(function (c) { puValidCandIds[c.id] = true; });
       /* 決定済みの候補が、今回の保存で候補一覧から消えた場合は決定も取り消す
@@ -2654,23 +2726,82 @@ async function handleApi(pathname, request, env, authedUserId) {
       ].concat(puInsStmts));
 
       /* 決定済みの日程を取り消す形になった場合は、連動して作っていたportal_eventsも削除する。 */
+      var puGoogleDeleteFailed = false;
       if (pollRow.fixedEventId && !puNewFixedCandId) {
         var puOldEventRow = await env.DB.prepare('SELECT * FROM portal_events WHERE id = ?').bind(pollRow.fixedEventId).first();
         if (puOldEventRow) {
-          try { await syncPortalEventToGoogle(env, 'delete', puOldEventRow, []); } catch (e) { /* ベストエフォート */ }
+          try {
+            var puDel = await syncPortalEventToGoogle(env, 'delete', puOldEventRow, []);
+            if (googleDeleteLeftOver(puOldEventRow, puDel)) puGoogleDeleteFailed = true;
+          } catch (e) { if (puOldEventRow.googleEventId) puGoogleDeleteFailed = true; }
           await env.DB.prepare('DELETE FROM portal_events WHERE id = ?').bind(pollRow.fixedEventId).run();
         }
         await env.DB.prepare('UPDATE polls SET fixedEventId = NULL WHERE id = ?').bind(id).run();
       }
-      return json({ ok: true });
+
+      /* 決定が残っている時は、答える人・参加を聞くかの変更を、決めた予定の参加者にも反映する */
+      var puSync = { updated: false, googleSync: 'none' };
+      if (puNewFixedCandId && pollRow.fixedEventId) {
+        var puPollAfter = Object.assign({}, pollRow, { askAttend: puAskAttend ? 1 : 0, fixedCandId: puNewFixedCandId });
+        try { puSync = await refreshPollFixedEventParticipants(env, puPollAfter); } catch (e) { puSync = { updated: false, googleSync: 'failed' }; }
+      }
+
+      /* 途中で足した「答える人」には回答の依頼を、候補が変わった時は前からいる人に見直しの知らせを送る。
+       * 受付を終えている（締切後・締め切り済み）時は送らない。 */
+      var puPollTitle = String(pollUpdateData.title).trim().slice(0, 80);
+      var puIsOpen = !puClosed && !isPollDuePassed({ dueDate: (typeof pollUpdateData.dueDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(pollUpdateData.dueDate)) ? pollUpdateData.dueDate : null });
+      var puAddedIds = puMemberIds.filter(function (uid) { return puOldMemberIds.indexOf(uid) === -1 && uid !== authedUserId; });
+      var puOldCandIdList = puOldCands.map(function (c) { return c.id; });
+      var puNewCandIdList = puCands.map(function (c) { return c.id; });
+      var puCandsChanged = puAskDates && (puOldCandIdList.length !== puNewCandIdList.length ||
+        puNewCandIdList.some(function (cid) { return puOldCandIdList.indexOf(cid) === -1; }));
+      var puStayIds = puMemberIds.filter(function (uid) { return puOldMemberIds.indexOf(uid) !== -1 && uid !== authedUserId; });
+      var puCreatorName = pollRow.creatorName || '担当者';
+      var puPollUrl = '/?openPoll=' + encodeURIComponent(id);
+      if (puIsOpen && puAddedIds.length) {
+        try {
+          await sendPushToUsers(env, puAddedIds, {
+            title: '日程アンケートが届きました',
+            body: puCreatorName + 'さんから「' + puPollTitle + '」の回答依頼が届いています。',
+            url: puPollUrl
+          });
+        } catch (e) { /* 通知の失敗は保存に影響させない */ }
+        try {
+          await createNotifications(env, puAddedIds, 'poll_created', '日程アンケートに回答してください',
+            puCreatorName + 'さんからの「' + puPollTitle + '」', puPollUrl);
+        } catch (e) { /* お知らせ記録の失敗は保存に影響させない */ }
+      }
+      if (puIsOpen && puCandsChanged && puStayIds.length) {
+        try {
+          await sendPushToUsers(env, puStayIds, {
+            title: '日程アンケートの候補が変わりました',
+            body: '「' + puPollTitle + '」の候補が変わりました。回答を見直してください。',
+            url: puPollUrl
+          });
+        } catch (e) { /* 通知の失敗は保存に影響させない */ }
+        try {
+          await createNotifications(env, puStayIds, 'poll_cands_changed', '日程アンケートの候補が変わりました',
+            '「' + puPollTitle + '」の回答を見直してください', puPollUrl);
+        } catch (e) { /* お知らせ記録の失敗は保存に影響させない */ }
+      }
+      return json({
+        ok: true, googleDeleteFailed: puGoogleDeleteFailed,
+        fixedEventUpdated: puSync.updated, googleSync: puSync.googleSync,
+        notifiedNew: puIsOpen ? puAddedIds.length : 0,
+        notifiedCandsChanged: (puIsOpen && puCandsChanged) ? puStayIds.length : 0
+      });
     }
 
     if (request.method === 'DELETE' && !pollSub) {
       if (!pollIsOwnerOrAdmin) return json({ error: 'forbidden' }, 403);
+      var delPollGoogleFailed = false;
       if (pollRow.fixedEventId) {
         var delOldEventRow = await env.DB.prepare('SELECT * FROM portal_events WHERE id = ?').bind(pollRow.fixedEventId).first();
         if (delOldEventRow) {
-          try { await syncPortalEventToGoogle(env, 'delete', delOldEventRow, []); } catch (e) { /* ベストエフォート */ }
+          try {
+            var delPollDel = await syncPortalEventToGoogle(env, 'delete', delOldEventRow, []);
+            if (googleDeleteLeftOver(delOldEventRow, delPollDel)) delPollGoogleFailed = true;
+          } catch (e) { if (delOldEventRow.googleEventId) delPollGoogleFailed = true; }
           await env.DB.prepare('DELETE FROM portal_events WHERE id = ?').bind(pollRow.fixedEventId).run();
         }
       }
@@ -2680,12 +2811,12 @@ async function handleApi(pathname, request, env, authedUserId) {
         env.DB.prepare('DELETE FROM poll_cands WHERE pollId = ?').bind(id),
         env.DB.prepare('DELETE FROM polls WHERE id = ?').bind(id)
       ]);
-      return json({ ok: true });
+      return json({ ok: true, googleDeleteFailed: delPollGoogleFailed });
     }
 
     if (request.method === 'PUT' && pollSub === 'answer') {
       if (!(await canAccessPoll(env, pollRow, authedUserId, pollIsAdmin2))) return json({ error: 'forbidden' }, 403);
-      if (!!pollRow.closed || isPollDuePassed(pollRow)) return json({ error: 'closed' }, 409);
+      if (isPollClosedNow(pollRow)) return json({ error: 'closed' }, 409);
       var ansData;
       try { ansData = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
       if (!ansData) return json({ error: 'invalid_request' }, 400);
@@ -2710,13 +2841,19 @@ async function handleApi(pathname, request, env, authedUserId) {
         'INSERT INTO poll_answers (pollId, userId, attend, dates, comment, updatedAt) VALUES (?, ?, ?, ?, ?, ?) ' +
         'ON CONFLICT(pollId, userId) DO UPDATE SET attend = excluded.attend, dates = excluded.dates, comment = excluded.comment, updatedAt = excluded.updatedAt'
       ).bind(id, authedUserId, ansAttend, JSON.stringify(ansDates), ansComment, ansNow).run();
-      return json({ ok: true });
+      var ansSync;
+      try { ansSync = await refreshPollFixedEventParticipants(env, pollRow); } catch (e) { ansSync = { updated: false, googleSync: 'failed' }; }
+      return json({ ok: true, fixedEventUpdated: ansSync.updated, googleSync: ansSync.googleSync });
     }
 
     if (request.method === 'DELETE' && pollSub === 'answer') {
       if (!(await canAccessPoll(env, pollRow, authedUserId, pollIsAdmin2))) return json({ error: 'forbidden' }, 403);
+      /* 締切後・受付終了後は、回答の取り消しもできない（回答の送信と同じ扱い） */
+      if (isPollClosedNow(pollRow)) return json({ error: 'closed' }, 409);
       await env.DB.prepare('DELETE FROM poll_answers WHERE pollId = ? AND userId = ?').bind(id, authedUserId).run();
-      return json({ ok: true });
+      var delAnsSync;
+      try { delAnsSync = await refreshPollFixedEventParticipants(env, pollRow); } catch (e) { delAnsSync = { updated: false, googleSync: 'failed' }; }
+      return json({ ok: true, fixedEventUpdated: delAnsSync.updated, googleSync: delAnsSync.googleSync });
     }
 
     if (request.method === 'POST' && pollSub === 'fix') {
@@ -2726,16 +2863,20 @@ async function handleApi(pathname, request, env, authedUserId) {
       var fixCandId = (fixData && typeof fixData.candId === 'string' && fixData.candId) ? fixData.candId : null;
 
       if (!fixCandId) {
+        var fuGoogleDeleteFailed = false;
         if (pollRow.fixedEventId) {
           var fuEventRow = await env.DB.prepare('SELECT * FROM portal_events WHERE id = ?').bind(pollRow.fixedEventId).first();
           if (fuEventRow) {
-            try { await syncPortalEventToGoogle(env, 'delete', fuEventRow, []); } catch (e) { /* ベストエフォート */ }
+            try {
+              var fuDel = await syncPortalEventToGoogle(env, 'delete', fuEventRow, []);
+              if (googleDeleteLeftOver(fuEventRow, fuDel)) fuGoogleDeleteFailed = true;
+            } catch (e) { if (fuEventRow.googleEventId) fuGoogleDeleteFailed = true; }
             await env.DB.prepare('DELETE FROM portal_events WHERE id = ?').bind(pollRow.fixedEventId).run();
           }
         }
         await env.DB.prepare('UPDATE polls SET fixedCandId = NULL, fixedEventId = NULL, updatedAt = ? WHERE id = ?')
           .bind(new Date().toISOString(), id).run();
-        return json({ ok: true, fixedCandId: null });
+        return json({ ok: true, fixedCandId: null, googleDeleteFailed: fuGoogleDeleteFailed });
       }
 
       var fixCandRow = await env.DB.prepare('SELECT * FROM poll_cands WHERE id = ? AND pollId = ?').bind(fixCandId, id).first();
@@ -2753,29 +2894,23 @@ async function handleApi(pathname, request, env, authedUserId) {
       if (fixTime && (fixTime.bad || fixEnd <= fixStart)) return json({ error: 'bad_time' }, 400);
 
       /* 既に決定済みの予定があれば、先に消してから作り直す（決め直しても二重に作らない）。 */
+      var fixGoogleDeleteFailed = false;
       if (pollRow.fixedEventId) {
         var fuPrevEventRow = await env.DB.prepare('SELECT * FROM portal_events WHERE id = ?').bind(pollRow.fixedEventId).first();
         if (fuPrevEventRow) {
-          try { await syncPortalEventToGoogle(env, 'delete', fuPrevEventRow, []); } catch (e) { /* ベストエフォート */ }
+          try {
+            var fuPrevDel = await syncPortalEventToGoogle(env, 'delete', fuPrevEventRow, []);
+            if (googleDeleteLeftOver(fuPrevEventRow, fuPrevDel)) fixGoogleDeleteFailed = true;
+          } catch (e) { if (fuPrevEventRow.googleEventId) fixGoogleDeleteFailed = true; }
           await env.DB.prepare('DELETE FROM portal_events WHERE id = ?').bind(pollRow.fixedEventId).run();
         }
       }
 
       /* 予定に入れるのは、今の「答える人」のうち、参加と答え（参加を聞く時）、決めた枠に×を付けていない人。 */
-      var fixAnswersResult = await env.DB.prepare(
-        'SELECT pa.userId AS userId, pa.attend AS attend, pa.dates AS dates FROM poll_answers pa JOIN poll_members pm ON pm.pollId = pa.pollId AND pm.userId = pa.userId WHERE pa.pollId = ?'
-      ).bind(id).all();
-      var fixAnswerRows = fixAnswersResult.results || [];
-      var fixParticipantIds = fixAnswerRows.filter(function (r) {
-        if (pollRow.askAttend && r.attend !== 'yes') return false;
-        var dv = null;
-        try { dv = (JSON.parse(r.dates || '{}') || {})[fixCandId]; } catch (e) { dv = null; }
-        return dv !== 'x';
-      }).map(function (r) { return r.userId; });
-      if (fixParticipantIds.indexOf(pollRow.creatorId) === -1) fixParticipantIds.push(pollRow.creatorId);
-      var fixUniqueIds = fixParticipantIds.filter(function (v, i, arr) { return arr.indexOf(v) === i; });
-      var fixNamesById = await lookupUserNames(env, fixUniqueIds);
-      var fixParticipants = fixUniqueIds.map(function (pid) { return { id: pid, name: fixNamesById[pid] || '' }; });
+      var fixCalc = await computePollFixParticipants(env, pollRow, fixCandId);
+      var fixUniqueIds = fixCalc.ids;
+      var fixNamesById = fixCalc.namesById;
+      var fixParticipants = fixCalc.participants;
 
       var fixMemo = '日程アンケート「' + pollRow.title + '」で決定した日程です。';
       var fixAllDay = !fixTime;
@@ -2787,10 +2922,12 @@ async function handleApi(pathname, request, env, authedUserId) {
       };
       var fixEmails = await lookupUserEmails(env, fixUniqueIds.filter(function (pid) { return pid !== pollRow.creatorId; }));
       var fixGoogleEventId = null;
+      var fixGoogleSync = 'failed';
       try {
         var fixSyncResult = await syncPortalEventToGoogle(env, 'create', fixEventRowForGoogle, fixEmails);
         fixGoogleEventId = fixSyncResult.googleEventId || null;
-      } catch (e) { /* ベストエフォート：失敗してもポータル内の決定は続行する */ }
+        fixGoogleSync = fixSyncResult.synced ? 'ok' : (fixSyncResult.reason || 'failed');
+      } catch (e) { /* ベストエフォート：失敗してもポータル内の決定は続行する（失敗したことは画面に返す） */ }
 
       var fixEventId = crypto.randomUUID();
       var fixNow = new Date().toISOString();
@@ -2830,7 +2967,7 @@ async function handleApi(pathname, request, env, authedUserId) {
         } catch (e) { /* お知らせ記録の失敗は日程決定に影響させない */ }
       }
 
-      return json({ ok: true, fixedCandId: fixCandId, fixedEventId: fixEventId });
+      return json({ ok: true, fixedCandId: fixCandId, fixedEventId: fixEventId, googleSync: fixGoogleSync, googleDeleteFailed: fixGoogleDeleteFailed });
     }
 
     return json({ error: 'not_found' }, 404);

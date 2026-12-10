@@ -777,6 +777,16 @@
   .poll-cand-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--border-soft); flex-wrap: wrap; }
   .poll-cand-row:last-child { border-bottom: none; }
   .poll-cand-label { font-size: 13px; }
+  .poll-day { border: 1px solid var(--border-soft); border-radius: 10px; margin-top: 8px; }
+  .poll-day-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px; background: var(--surface-alt); border-radius: 10px; }
+  .poll-day-head .btn-secondary { flex: 0 0 auto; white-space: nowrap; }
+  .poll-day.is-open .poll-day-head { border-radius: 10px 10px 0 0; }
+  .poll-day-toggle { font: inherit; border: 0; background: none; padding: 6px 2px; min-height: 40px; cursor: pointer; font-weight: 700; font-size: 13px; color: var(--text); display: flex; align-items: center; flex-wrap: wrap; column-gap: 6px; row-gap: 0; flex: 1 1 0; min-width: 0; text-align: left; }
+  .poll-day-toggle .poll-day-caret { display: inline-block; transition: transform .15s; color: var(--text-faint); }
+  .poll-day.is-open .poll-day-caret { transform: rotate(90deg); }
+  .poll-day-meta { font-size: 11.5px; color: var(--text-faint); font-weight: 400; }
+  .poll-day-body { padding: 0 10px; }
+  .poll-answer-actions { position: sticky; bottom: -26px; background: var(--surface); padding: 12px 0 14px; margin-bottom: -14px; border-top: 1px solid var(--border-soft); z-index: 2; }
   .poll-table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 12px; -webkit-overflow-scrolling: touch; }
   .poll-table { border-collapse: collapse; font-size: 12.5px; min-width: 100%; }
   .poll-table th, .poll-table td { border: 1px solid var(--border-soft); padding: 7px 10px; text-align: center; white-space: nowrap; }
@@ -12244,7 +12254,12 @@
   var currentPollDetail = null; // 詳細モーダルで開いている内容（GET /api/polls/:id のレスポンス）
   var editingPollId = null;     // 作成/編集モーダルで編集中のアンケートID（nullなら新規作成）
   var pollFormMemberIds = [];
-  var pollAnswerDraft = { attend: null, dates: {} };
+  var pollAnswerDraft = { attend: null, dates: {}, comment: null };
+  /* 候補が多い時の、日ごとのたたみ具合（アンケートを開き直すと初期値に戻る） */
+  var pollDayOpen = {};
+  var pollDayOpenFor = null;
+  /* 開いた直後の1回目の描画（前に開いていたアンケートの入力欄の文字を下書きに拾わない） */
+  var pollRenderFresh = false;
   var POLL_DEFAULT_REPLY_TEMPLATE = 'ご担当者様\n\nいつもお世話になっております。\n{タイトル}の日程につきまして、候補日をいただきありがとうございます。\n社内で確認しましたところ、下記の日程でお願いできれば幸いです。\n\n第1希望：{第1希望}\n第2希望：{第2希望}\n第3希望：{第3希望}\n\n参加予定は{参加人数}名です。\nどうぞよろしくお願いいたします。';
 
   function loadPolls() {
@@ -12536,6 +12551,8 @@
       closePollForm();
       loadPolls();
       if (isEdit) openPollDetail(targetId);
+      var saveNotice = isEdit ? pollGoogleSyncNotice(res.data, 'owner') : '';
+      if (saveNotice) window.alert(saveNotice);
     }).catch(function () {
       if (saveBtn) saveBtn.disabled = false;
       if (errEl) { errEl.textContent = '通信エラーが発生しました。時間をおいて再度お試しください。'; errEl.style.display = 'block'; }
@@ -12547,10 +12564,16 @@
     if (!window.confirm('このアンケートと全員の回答を消します。元に戻せません。よろしいですか？')) return;
     var id = editingPollId;
     fetch('/api/polls/' + encodeURIComponent(id), { method: 'DELETE' }).then(function (r) {
-      if (!r.ok) throw new Error('failed');
+      return r.json().catch(function () { return {}; }).then(function (d) {
+        if (!r.ok) throw new Error('failed');
+        return d;
+      });
+    }).then(function (d) {
       closePollForm();
       closePollDetail();
       loadPolls();
+      var pollDelNotice = pollGoogleSyncNotice(d, 'owner');
+      if (pollDelNotice) window.alert(pollDelNotice);
     }).catch(function () {
       var errEl = document.getElementById('poll-f-error');
       if (errEl) { errEl.textContent = '削除に失敗しました。時間をおいて再度お試しください。'; errEl.style.display = 'block'; }
@@ -12564,7 +12587,11 @@
       return r.json();
     }).then(function (data) {
       currentPollDetail = data;
-      pollAnswerDraft = data.myAnswer ? { attend: data.myAnswer.attend, dates: Object.assign({}, data.myAnswer.dates) } : { attend: null, dates: {} };
+      pollAnswerDraft = data.myAnswer
+        ? { attend: data.myAnswer.attend, dates: Object.assign({}, data.myAnswer.dates), comment: data.myAnswer.comment || '' }
+        : { attend: null, dates: {}, comment: '' };
+      if (pollDayOpenFor !== id) { pollDayOpen = {}; pollDayOpenFor = id; }
+      pollRenderFresh = true;
       renderPollDetail();
       var backdrop = document.getElementById('poll-detail-modal-backdrop');
       if (backdrop) backdrop.classList.add('is-open');
@@ -12577,6 +12604,24 @@
     var backdrop = document.getElementById('poll-detail-modal-backdrop');
     if (backdrop) backdrop.classList.remove('is-open');
     currentPollDetail = null;
+    pollDayOpenFor = null;
+  }
+
+  /* サーバーの返事から、Googleカレンダーへの登録・削除がうまくいかなかった時の知らせを作る。
+   * who='owner'（決めた・設定を変えた本人）／'answerer'（回答した人） */
+  function pollGoogleSyncNotice(d, who) {
+    if (!d) return '';
+    var msgs = [];
+    if (d.googleDeleteFailed) msgs.push('前の予定をGoogleカレンダーから消せませんでした。Googleカレンダーを開いて、古い予定を手で消してください。');
+    var g = d.googleSync;
+    if (who === 'owner' && g === 'not_connected') {
+      msgs.push('ポータルの予定には入れました。Googleカレンダーとつながっていないため、Googleカレンダーには入っていません。');
+    } else if (g === 'failed' || g === 'token_error') {
+      msgs.push(who === 'owner'
+        ? 'ポータルの予定には入れましたが、Googleカレンダーへの反映に失敗しました。カレンダーの「Googleカレンダーと連携する」からつなぎ直してから、もう一度決めてください。'
+        : '回答は保存しました。ただ、決まった予定のGoogleカレンダーの招待を直せませんでした。アンケートを作った人に伝えてください。');
+    }
+    return msgs.join('\n');
   }
 
   function openPollEditFromDetail() {
@@ -12671,6 +12716,12 @@
   function renderPollDetail() {
     var data = currentPollDetail;
     if (!data) return;
+    /* ○△×や参加を押すたびに描き直すので、書きかけのひとことを先に下書きへ移す（消えないように） */
+    var liveCommentEl = document.getElementById('poll-d-comment');
+    if (liveCommentEl && !pollRenderFresh && liveCommentEl.getAttribute('data-poll-id') === String(data.poll.id)) {
+      pollAnswerDraft.comment = liveCommentEl.value;
+    }
+    pollRenderFresh = false;
     var titleEl = document.getElementById('poll-d-title');
     if (titleEl) titleEl.textContent = data.poll.title;
     var ranked = data.poll.askDates ? pollScoreCands(data) : [];
@@ -12695,22 +12746,46 @@
           }).join('') + '</div>';
       }
       if (data.poll.askDates) {
+        var candRowHtml = function (c, label) {
+          return '<div class="poll-cand-row"><span class="poll-cand-label">' + esc(label) + '</span>' +
+            '<div class="poll-seg" data-poll-seg="date" data-c="' + esc(c.id) + '">' +
+            [['o', '○'], ['s', '△'], ['x', '×']].map(function (pair) {
+              var v = pair[0], l = pair[1];
+              return '<button type="button" class="is-' + v + (pollAnswerDraft.dates[c.id] === v ? ' is-on' : '') + '" data-action="poll-date-pick" data-c="' + esc(c.id) + '" data-v="' + v + '">' + l + '</button>';
+            }).join('') + '</div></div>';
+        };
+        var dayGroups = pollGroupCandsByDay(data.cands);
+        var useDayGroups = data.cands.length > 6 && dayGroups.length >= 2 && dayGroups.length < data.cands.length;
+        var candsHtml;
+        if (useDayGroups) {
+          var collapseByDefault = data.cands.length > 12;
+          candsHtml = dayGroups.map(function (g, gi) {
+            var isOpen = Object.prototype.hasOwnProperty.call(pollDayOpen, g.key) ? pollDayOpen[g.key] : (!collapseByDefault || gi === 0);
+            var done = g.cands.filter(function (c) { return pollAnswerDraft.dates[c.id]; }).length;
+            var oCnt = g.cands.filter(function (c) { return pollAnswerDraft.dates[c.id] === 'o'; }).length;
+            var sCnt = g.cands.filter(function (c) { return pollAnswerDraft.dates[c.id] === 's'; }).length;
+            var xCnt = g.cands.filter(function (c) { return pollAnswerDraft.dates[c.id] === 'x'; }).length;
+            var meta = done === g.cands.length ? ('○' + oCnt + ' △' + sCnt + ' ×' + xCnt) : (done + '/' + g.cands.length + ' 回答');
+            return '<div class="poll-day' + (isOpen ? ' is-open' : '') + '">' +
+              '<div class="poll-day-head">' +
+                '<button type="button" class="poll-day-toggle" data-action="poll-day-toggle" data-day="' + esc(g.key) + '" aria-expanded="' + (isOpen ? 'true' : 'false') + '">' +
+                  '<span class="poll-day-caret" aria-hidden="true">▶</span>' + esc(g.title) + ' <span class="poll-day-meta">' + esc(meta) + '</span></button>' +
+                '<button type="button" class="btn-secondary" data-action="poll-day-all-o" data-day="' + esc(g.key) + '" style="padding:6px 12px; font-size:12px; min-height:36px;">この日を全部○</button>' +
+              '</div>' +
+              (isOpen ? ('<div class="poll-day-body">' + g.cands.map(function (c) { return candRowHtml(c, g.shortLabel(c)); }).join('') + '</div>') : '') +
+            '</div>';
+          }).join('');
+        } else {
+          candsHtml = data.cands.map(function (c) { return candRowHtml(c, c.label); }).join('');
+        }
         answerHtml += '<div class="poll-list-label" style="margin-top:14px;">都合のよい日（○行ける・△たぶん・×無理）</div>' +
-          '<div style="' + (pollAnswerDraft.attend === 'no' ? 'opacity:.45;' : '') + '">' +
-          data.cands.map(function (c) {
-            return '<div class="poll-cand-row"><span class="poll-cand-label">' + esc(c.label) + '</span>' +
-              '<div class="poll-seg" data-poll-seg="date" data-c="' + esc(c.id) + '">' +
-              [['o', '○'], ['s', '△'], ['x', '×']].map(function (pair) {
-                var v = pair[0], l = pair[1];
-                return '<button type="button" class="is-' + v + (pollAnswerDraft.dates[c.id] === v ? ' is-on' : '') + '" data-action="poll-date-pick" data-c="' + esc(c.id) + '" data-v="' + v + '">' + l + '</button>';
-              }).join('') + '</div></div>';
-          }).join('') + '</div>' +
+          '<div style="' + (pollAnswerDraft.attend === 'no' ? 'opacity:.45;' : '') + '">' + candsHtml + '</div>' +
           '<div style="margin-top:8px;"><button type="button" class="btn-secondary" data-action="poll-dates-all-o" style="padding:8px 14px; font-size:12px;">全部○にする</button></div>';
       }
       answerHtml += '<div class="field" style="margin-top:14px;"><label for="poll-d-comment">ひとこと</label>' +
-        '<input id="poll-d-comment" type="text" maxlength="300" value="' + esc((data.myAnswer && data.myAnswer.comment) || '') + '"></div>';
+        '<input id="poll-d-comment" type="text" maxlength="300" data-poll-id="' + esc(data.poll.id) + '" value="' + esc(pollAnswerDraft.comment != null ? pollAnswerDraft.comment : ((data.myAnswer && data.myAnswer.comment) || '')) + '"></div>';
       answerHtml += '<p class="error-text" id="poll-d-error" style="display:none; color:var(--sun); font-size:12px; margin:10px 0 0;"></p>';
-      answerHtml += '<div style="display:flex; gap:10px; margin-top:14px; flex-wrap:wrap;">' +
+      answerHtml += '<div class="poll-answer-actions" style="display:flex; gap:10px; margin-top:14px; flex-wrap:wrap;">' +
         '<button class="btn-primary" type="button" data-action="poll-answer-save">' + (data.myAnswer ? '回答を直す' : '回答する') + '</button>' +
         (data.myAnswer ? '<button class="btn-text" type="button" data-action="poll-answer-delete" style="color:var(--sun);">自分の回答を消す</button>' : '') +
         '</div></div>';
@@ -12779,6 +12854,45 @@
     else pollAnswerDraft.dates[c] = v;
     renderPollDetail();
   }
+  /* 候補を日ごとにまとめる。見出しは「12/15（月）」、行の文字は日付を省いた時刻だけにする。 */
+  function pollGroupCandsByDay(cands) {
+    var groups = [];
+    var byKey = {};
+    cands.forEach(function (c) {
+      var key = c.date || '__nodate__';
+      if (!byKey[key]) {
+        byKey[key] = {
+          key: key,
+          title: c.date ? pollFmtDate(c.date) : '日付なし',
+          cands: [],
+          shortLabel: function (cc) {
+            if (!cc.date) return cc.label;
+            var rest = String(cc.label || '').replace(/^\s*\d{1,4}[\/\-年]\d{1,2}([\/\-月]\d{1,2}日?)?\s*(（[^）]*）|\([^)]*\))?\s*/, '');
+            return rest || cc.label;
+          }
+        };
+        groups.push(byKey[key]);
+      }
+      byKey[key].cands.push(c);
+    });
+    return groups;
+  }
+  function pollDayToggle(key) {
+    var data = currentPollDetail;
+    if (!data) return;
+    var groups = pollGroupCandsByDay(data.cands);
+    var idx = groups.map(function (g) { return g.key; }).indexOf(key);
+    var collapseByDefault = data.cands.length > 12;
+    var cur = Object.prototype.hasOwnProperty.call(pollDayOpen, key) ? pollDayOpen[key] : (!collapseByDefault || idx === 0);
+    pollDayOpen[key] = !cur;
+    renderPollDetail();
+  }
+  function pollDayAllO(key) {
+    var data = currentPollDetail;
+    if (!data) return;
+    data.cands.forEach(function (c) { if ((c.date || '__nodate__') === key) pollAnswerDraft.dates[c.id] = 'o'; });
+    renderPollDetail();
+  }
   function pollDatesAllO() {
     if (!currentPollDetail) return;
     currentPollDetail.cands.forEach(function (c) { pollAnswerDraft.dates[c.id] = 'o'; });
@@ -12812,6 +12926,8 @@
       }
       loadPolls();
       openPollDetail(data.poll.id);
+      var ansNotice = pollGoogleSyncNotice(res.data, 'answerer');
+      if (ansNotice) window.alert(ansNotice);
     }).catch(function () {
       if (errEl) { errEl.textContent = '通信エラーが発生しました。時間をおいて再度お試しください。'; errEl.style.display = 'block'; }
     });
@@ -12822,10 +12938,18 @@
     if (!window.confirm('自分の回答を消しますか？')) return;
     var id = currentPollDetail.poll.id;
     fetch('/api/polls/' + encodeURIComponent(id) + '/answer', { method: 'DELETE' }).then(function (r) {
-      if (!r.ok) throw new Error('failed');
+      return r.json().catch(function () { return {}; }).then(function (d) {
+        if (!r.ok) throw new Error(d && d.error === 'closed' ? 'closed' : 'failed');
+        return d;
+      });
+    }).then(function (d) {
       loadPolls();
       openPollDetail(id);
-    }).catch(function () { window.alert('削除に失敗しました。時間をおいて再度お試しください。'); });
+      var delNotice = pollGoogleSyncNotice(d, 'answerer');
+      if (delNotice) window.alert(delNotice);
+    }).catch(function (err) {
+      window.alert(err && err.message === 'closed' ? '受付は締め切られているため、回答を消せません。' : '削除に失敗しました。時間をおいて再度お試しください。');
+    });
   }
 
   var pollFixBusy = false;
@@ -12837,14 +12961,16 @@
     fetch('/api/polls/' + encodeURIComponent(id) + '/fix', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ candId: candId })
     }).then(function (r) {
-      if (!r.ok) {
-        return r.json().catch(function () { return {}; }).then(function (j) {
-          throw new Error(j && j.error === 'bad_time' ? 'bad_time' : 'failed');
-        });
-      }
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        if (!r.ok) throw new Error(j && j.error === 'bad_time' ? 'bad_time' : 'failed');
+        return j;
+      });
+    }).then(function (j) {
       loadPolls();
       openPollDetail(id);
       loadGoogleCalendar();
+      var fixNotice = pollGoogleSyncNotice(j, 'owner');
+      if (fixNotice) window.alert(fixNotice);
     }).catch(function (err) {
       if (err && err.message === 'bad_time') { window.alert('この候補の時刻が読み取れません（終わりが始まりより前など）。「設定を変える」から候補の時刻を直してください。'); return; }
       window.alert('日程の決定に失敗しました。時間をおいて再度お試しください。');
@@ -13104,6 +13230,8 @@
     else if (action === 'poll-attend-pick') { pollAttendPick(el.dataset.v); }
     else if (action === 'poll-date-pick') { pollDatePick(el.dataset.c, el.dataset.v); }
     else if (action === 'poll-dates-all-o') { pollDatesAllO(); }
+    else if (action === 'poll-day-toggle') { pollDayToggle(el.dataset.day); }
+    else if (action === 'poll-day-all-o') { pollDayAllO(el.dataset.day); }
     else if (action === 'poll-answer-save') { submitPollAnswer(); }
     else if (action === 'poll-answer-delete') { deletePollAnswer(); }
     else if (action === 'poll-fix') { pollFixDate(el.dataset.cand); }
