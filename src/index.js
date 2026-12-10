@@ -3200,8 +3200,13 @@ async function handleApi(pathname, request, env, authedUserId) {
         timeMin = firstOfMonth.toISOString();
         timeMax = firstOfNextMonth.toISOString();
       }
+      /* timeZone を必ず日本時間にする。指定しないとGoogleはその人のカレンダー設定の
+       * タイムゾーンで dateTime を返すため、設定が日本以外の人だけ、下の突き合わせと
+       * 画面の「文字列の11〜16文字目＝時刻」という読み方がずれ、ポータルの予定の
+       * 時刻がずれて上書きされていた。 */
       var calParams = new URLSearchParams({
-        timeMin: timeMin, timeMax: timeMax, singleEvents: 'true', orderBy: 'startTime', maxResults: '250'
+        timeMin: timeMin, timeMax: timeMax, singleEvents: 'true', orderBy: 'startTime', maxResults: '250',
+        timeZone: 'Asia/Tokyo'
       });
       /* 1回の取得では最大250件までしか返らないため、nextPageToken を使って
        * 全ページを取り切る（以前は1ページ目だけを見ており、月内に251件以上の
@@ -3319,8 +3324,17 @@ async function handleApi(pathname, request, env, authedUserId) {
       if (viewUserId === authedUserId) try {
         var googleEventById = {};
         (evData.items || []).forEach(function (gev) { googleEventById[gev.id] = gev; });
-        var reconcileFrom = new Date(timeMin).toISOString().slice(0, 10);
-        var reconcileTo = new Date(timeMax).toISOString().slice(0, 10);
+        /* 突き合わせの日付範囲は日本時間で切る。以前は世界時（UTC）の日付で切っており、
+         * 日本時間の0時始まりの範囲が前日から始まる扱いになって、Googleの取得範囲に
+         * 入らない前日の予定を「Googleで消された」と見なして削除していた。
+         * 開始が日本時間の0時ちょうどでない時は翌日から（範囲外を消さない側に倒す）。 */
+        var JST_OFFSET_MS = 9 * 60 * 60 * 1000;
+        var reconcileFromJst = new Date(Date.parse(timeMin) + JST_OFFSET_MS).toISOString();
+        var reconcileFrom = reconcileFromJst.slice(0, 10);
+        if (reconcileFromJst.slice(11, 23) !== '00:00:00.000') {
+          reconcileFrom = new Date(Date.parse(reconcileFrom + 'T00:00:00Z') + 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+        }
+        var reconcileTo = new Date(Date.parse(timeMax) + JST_OFFSET_MS).toISOString().slice(0, 10);
         var syncedRowsResult = await env.DB.prepare(
           'SELECT id, title, eventDate, startTime, endTime, allDay, location, memo, googleEventId FROM portal_events WHERE creatorId = ? AND googleEventId IS NOT NULL AND eventDate >= ? AND eventDate < ?'
         ).bind(viewUserId, reconcileFrom, reconcileTo).all();
