@@ -458,24 +458,45 @@ const GOOGLE_AUTH_ENDPOINT = 'https://accounts.google.com/o/oauth2/v2/auth';
 const GOOGLE_TOKEN_ENDPOINT = 'https://oauth2.googleapis.com/token';
 const GOOGLE_STATE_MAX_AGE_MS = 10 * 60 * 1000; // 10分（やり直し促進・CSRF対策）
 
+/* 連携アプリ（OAuthクライアント）は2つまで持てる。
+ *   1つ目：GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET（前から使っている物）
+ *   2つ目：GOOGLE_CLIENT_ID_2 / GOOGLE_CLIENT_SECRET_2（入っていれば、新しくつなぐ人はこちらを使う）
+ * 2つ目でつないだ人の refresh_token は先頭に "c2:" を付けて保存し、鍵の更新の時に
+ * 同じ連携アプリの鍵で更新する（1つ目でつないだ人は、つなぎ直さずにそのまま使える）。 */
+var GOOGLE_RT_PREFIX_2 = 'c2:';
+function googleClientFor(env, which) {
+  if (which === 2) return { which: 2, id: env.GOOGLE_CLIENT_ID_2, secret: env.GOOGLE_CLIENT_SECRET_2 };
+  return { which: 1, id: env.GOOGLE_CLIENT_ID, secret: env.GOOGLE_CLIENT_SECRET };
+}
+function googleClientForNewConnection(env) {
+  return (env.GOOGLE_CLIENT_ID_2 && env.GOOGLE_CLIENT_SECRET_2) ? googleClientFor(env, 2) : googleClientFor(env, 1);
+}
+function googleClientForRefreshToken(env, storedToken) {
+  var t = String(storedToken || '');
+  if (t.indexOf(GOOGLE_RT_PREFIX_2) === 0) return { client: googleClientFor(env, 2), token: t.slice(GOOGLE_RT_PREFIX_2.length) };
+  return { client: googleClientFor(env, 1), token: t };
+}
+
 function googleRedirectUri(request) {
   var url = new URL(request.url);
   return url.origin + '/api/auth/google/callback';
 }
 
 async function handleGoogleAuthStart(request, env, userId) {
-  if (!env.GOOGLE_CLIENT_ID) {
+  var startClient = googleClientForNewConnection(env);
+  if (!startClient.id) {
     return new Response(
       'Googleカレンダー連携が未設定です。管理者がGoogle Cloud ConsoleでOAuthクライアントを発行し、' +
       'GOOGLE_CLIENT_ID・GOOGLE_CLIENT_SECRETを設定する必要があります。',
       { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } }
     );
   }
-  var statePayload = userId + '|' + String(Date.now());
+  /* どちらの連携アプリで始めたかも state に入れて署名する（戻りで同じアプリの鍵を使うため） */
+  var statePayload = userId + '|' + String(Date.now()) + '|c' + startClient.which;
   var sig = await hmacSign(statePayload, env.SESSION_SECRET);
   var state = statePayload + '.' + sig;
   var params = new URLSearchParams({
-    client_id: env.GOOGLE_CLIENT_ID,
+    client_id: startClient.id,
     redirect_uri: googleRedirectUri(request),
     response_type: 'code',
     scope: GOOGLE_OAUTH_SCOPE,
@@ -493,7 +514,7 @@ async function handleGoogleAuthCallback(request, env) {
   var code = url.searchParams.get('code');
   var state = url.searchParams.get('state');
 
-  if (url.searchParams.get('error') || !code || !state || !env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) {
+  if (url.searchParams.get('error') || !code || !state) {
     return Response.redirect(portalUrl + '?google=error', 302);
   }
 
@@ -502,11 +523,13 @@ async function handleGoogleAuthCallback(request, env) {
   var statePayload = stateParts[0], stateSig = stateParts[1];
   var expectedSig = await hmacSign(statePayload, env.SESSION_SECRET);
   if (expectedSig !== stateSig) return Response.redirect(portalUrl + '?google=error', 302);
-  var sep = statePayload.lastIndexOf('|');
-  if (sep === -1) return Response.redirect(portalUrl + '?google=error', 302);
-  var userId = statePayload.slice(0, sep);
-  var ts = Number(statePayload.slice(sep + 1));
-  if (!userId || isNaN(ts) || (Date.now() - ts) > GOOGLE_STATE_MAX_AGE_MS) {
+  /* 形：userId|時刻|c1 または c2（前の形の userId|時刻 は1つ目の連携アプリ） */
+  var stateFields = statePayload.split('|');
+  if (stateFields.length !== 2 && stateFields.length !== 3) return Response.redirect(portalUrl + '?google=error', 302);
+  var userId = stateFields[0];
+  var ts = Number(stateFields[1]);
+  var cbClient = googleClientFor(env, stateFields[2] === 'c2' ? 2 : 1);
+  if (!userId || isNaN(ts) || (Date.now() - ts) > GOOGLE_STATE_MAX_AGE_MS || !cbClient.id || !cbClient.secret) {
     return Response.redirect(portalUrl + '?google=error', 302);
   }
 
@@ -517,8 +540,8 @@ async function handleGoogleAuthCallback(request, env) {
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
         code: code,
-        client_id: env.GOOGLE_CLIENT_ID,
-        client_secret: env.GOOGLE_CLIENT_SECRET,
+        client_id: cbClient.id,
+        client_secret: cbClient.secret,
         redirect_uri: googleRedirectUri(request),
         grant_type: 'authorization_code'
       }).toString()
@@ -549,7 +572,7 @@ async function handleGoogleAuthCallback(request, env) {
   if (tokenData.refresh_token) {
     await env.DB.prepare(
       'UPDATE users SET googleAccessToken = ?, googleRefreshToken = ?, googleTokenExpiry = ?, googleEmail = ?, googleConnectedAt = ? WHERE id = ?'
-    ).bind(tokenData.access_token, tokenData.refresh_token, expiry, googleEmail, now, userId).run();
+    ).bind(tokenData.access_token, (cbClient.which === 2 ? GOOGLE_RT_PREFIX_2 : '') + tokenData.refresh_token, expiry, googleEmail, now, userId).run();
   } else {
     await env.DB.prepare(
       'UPDATE users SET googleAccessToken = ?, googleTokenExpiry = ?, googleEmail = ?, googleConnectedAt = ? WHERE id = ?'
@@ -566,7 +589,8 @@ async function getValidGoogleAccessToken(env, user) {
   if (user.googleAccessToken && user.googleTokenExpiry && Number(user.googleTokenExpiry) > Date.now() + 60000) {
     return user.googleAccessToken;
   }
-  if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) return null;
+  var rtInfo = googleClientForRefreshToken(env, user.googleRefreshToken);
+  if (!rtInfo.client.id || !rtInfo.client.secret || !rtInfo.token) return null;
   /* res.json()の解析自体もtryの中に含める（コードレビュー「エラー処理」指摘：
    * 以前はfetch呼び出しだけがtryで囲われており、Googleから想定外の本文
    * （JSONでないエラーページ等）が返るとres.json()が外側で例外を投げ、
@@ -577,9 +601,9 @@ async function getValidGoogleAccessToken(env, user) {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
-        client_id: env.GOOGLE_CLIENT_ID,
-        client_secret: env.GOOGLE_CLIENT_SECRET,
-        refresh_token: user.googleRefreshToken,
+        client_id: rtInfo.client.id,
+        client_secret: rtInfo.client.secret,
+        refresh_token: rtInfo.token,
         grant_type: 'refresh_token'
       }).toString()
     });
