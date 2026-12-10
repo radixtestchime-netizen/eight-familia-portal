@@ -3403,15 +3403,40 @@ async function handleApi(pathname, request, env, authedUserId) {
         return json({ connected: true, email: calUser.googleEmail, events: [], viewingUserId: viewUserId, viewingUserName: calUser.name, isSelf: viewUserId === authedUserId, error: 'fetch_failed' });
       }
       var evData = { items: primaryItems };
+      /* 同僚の予定を見る時は、Google側で「非公開」にした予定の中身を出さない
+       * （いつ予定があるかだけ分かるよう「予定あり」に差し替える。ポータルの非公開の予定と同じ扱い）。 */
+      var calViewingOther = viewUserId !== authedUserId;
       var events = (evData.items || []).map(function (ev) {
+        var calHide = calViewingOther && (ev.visibility === 'private' || ev.visibility === 'confidential');
         return {
           id: ev.id,
-          title: ev.summary || '（無題の予定）',
+          title: calHide ? '予定あり' : (ev.summary || '（無題の予定）'),
+          isRedacted: calHide,
           start: (ev.start && (ev.start.dateTime || ev.start.date)) || null,
           end: (ev.end && (ev.end.dateTime || ev.end.date)) || null,
           allDay: !!(ev.start && ev.start.date && !ev.start.dateTime)
         };
       });
+      /* 同僚の予定を見る時も、Google側で非公開になっているのにポータル側が公開のままの予定を
+       * 非公開にそろえる（本人がカレンダーを開くのを待たずに、ポータルの予定一覧から中身が見えないように）。 */
+      if (calViewingOther) {
+        var calPrivateGids = (evData.items || []).filter(function (ev) {
+          return ev.id && (ev.visibility === 'private' || ev.visibility === 'confidential');
+        }).map(function (ev) { return ev.id; });
+        if (calPrivateGids.length) {
+          /* 1回に渡せる値の数に上限があるので90件ずつに分け、まとめて1回で書き込む */
+          var calPrivStmts = [];
+          for (var cpi = 0; cpi < calPrivateGids.length; cpi += 90) {
+            var cpChunk = calPrivateGids.slice(cpi, cpi + 90);
+            var cpStmt = env.DB.prepare(
+              'UPDATE portal_events SET isPrivate = 1 WHERE creatorId = ? AND isPrivate = 0 AND googleEventId IN (' +
+              cpChunk.map(function () { return '?'; }).join(', ') + ')'
+            );
+            calPrivStmts.push(cpStmt.bind.apply(cpStmt, [viewUserId].concat(cpChunk)));
+          }
+          try { await env.DB.batch(calPrivStmts); } catch (e) { /* そろえられなくても表示は続ける（次の表示でもう一度そろえる） */ }
+        }
+      }
       /* 「primary」カレンダー以外（本人がGoogle側で追加した別のカレンダー、
        * 共有カレンダー等）に登録した予定は、今までここで取得していなかったため
        * ポータル側に反映されなかった。ポータル作成分の突き合わせ（上の
@@ -3497,7 +3522,7 @@ async function handleApi(pathname, request, env, authedUserId) {
         }
         var reconcileTo = new Date(Date.parse(timeMax) + JST_OFFSET_MS).toISOString().slice(0, 10);
         var syncedRowsResult = await env.DB.prepare(
-          'SELECT id, title, eventDate, startTime, endTime, allDay, location, memo, googleEventId FROM portal_events WHERE creatorId = ? AND googleEventId IS NOT NULL AND eventDate >= ? AND eventDate < ?'
+          'SELECT id, title, eventDate, startTime, endTime, allDay, location, memo, googleEventId, isPrivate FROM portal_events WHERE creatorId = ? AND googleEventId IS NOT NULL AND eventDate >= ? AND eventDate < ?'
         ).bind(viewUserId, reconcileFrom, reconcileTo).all();
         var syncedRows = (syncedRowsResult && syncedRowsResult.results) || [];
         /* 以前は1行ごとにUPDATE/DELETEをawaitしており、同期対象が多いと遅かった
@@ -3522,6 +3547,11 @@ async function handleApi(pathname, request, env, authedUserId) {
             var gEndRaw = gev.end && gev.end.dateTime;
             if (gStartRaw) { gEventDate = gStartRaw.slice(0, 10); gStartTime = gStartRaw.slice(11, 16); }
             if (gEndRaw) { gEndTime = gEndRaw.slice(11, 16); }
+          }
+          /* Google側で「非公開」にされた予定は、ポータル側も非公開にそろえる（同僚に中身を見せない）。
+           * 逆（非公開→公開）はしない（安全な側に倒す）。 */
+          if ((gev.visibility === 'private' || gev.visibility === 'confidential') && !reconcileRow.isPrivate) {
+            reconcileStmts.push(env.DB.prepare('UPDATE portal_events SET isPrivate = 1 WHERE id = ?').bind(reconcileRow.id));
           }
           if (!gEventDate) continue; // 日時が取得できない場合は上書きしない
           var gTitle = gev.summary || '（無題の予定）';
