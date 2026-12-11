@@ -1543,9 +1543,11 @@ async function withdrawWorkflowRequest(env, id, userId) {
   if (row.status !== '審査中') return { error: 'already_closed' };
   var now = new Date().toISOString();
   await ensureStepLogColumn(env);
-  await env.DB.prepare(
-    'UPDATE workflow_requests SET status = ?, currentStep = ?, stepLogJson = ?, updatedAt = ? WHERE id = ?'
-  ).bind('取下げ', 'withdrawn', stepLogWith(row, { step: 'applicant', userId: userId, name: row.applicantName || '', action: '取下げ', comment: '', at: now }), now, id).run();
+  /* 2026-12-11 読んだ後に承認が進んでいたら取下げない（承認の記録を消さない・承認済を取下げに変えない） */
+  var wdOk = await updateWorkflowIfUnchanged(env, row,
+    'status = ?, currentStep = ?, stepLogJson = ?, updatedAt = ?',
+    ['取下げ', 'withdrawn', stepLogWith(row, { step: 'applicant', userId: userId, name: row.applicantName || '', action: '取下げ', comment: '', at: now }), now]);
+  if (!wdOk) return { error: 'conflict' };
   return { ok: true };
 }
 
@@ -1824,17 +1826,19 @@ async function resubmitWorkflowRequest(env, id, userId, data) {
     if (!Array.isArray(fileNames)) fileNames = [];
   }
 
-  await env.DB.prepare(
+  var resubRes = await env.DB.prepare(
     'UPDATE workflow_requests SET title = ?, content = ?, fileNames = ?, ' +
     'approver1Status = ?, approver1At = ?, approver2Json = ?, finalApproverStatus = ?, finalApproverAt = ?, ' +
-    'returnReason = ?, status = ?, currentStep = ?, stepLogJson = ?, updatedAt = ? WHERE id = ?'
+    'returnReason = ?, status = ?, currentStep = ?, stepLogJson = ?, updatedAt = ? WHERE id = ? AND updatedAt IS ?'
   ).bind(
     title, content, JSON.stringify(fileNames),
     newApprover1Status, null, JSON.stringify(approver2), '承認待ち', null,
     null, '審査中', nextStep,
     stepLogWith(row, { step: 'applicant', userId: userId, name: row.applicantName || '', action: '再申請', comment: '', at: now }),
-    now, id
+    now, id, row.updatedAt
   ).run();
+  /* 2026-12-11 読んだ後に別の操作が入っていたら再申請しない（記録を消さない） */
+  if (resubRes && resubRes.meta && resubRes.meta.changes === 0) return { error: 'conflict' };
   return { ok: true };
 }
 
@@ -4048,7 +4052,9 @@ function jsonIdListIncludes(jsonText, userId) {
   if (!jsonText) return false;
   try {
     var arr = JSON.parse(jsonText);
-    return Array.isArray(arr) && arr.indexOf(userId) !== -1;
+    /* 2026-12-11 approver2Json・confirmerJson は {id, name, …} の並びなので、id の文字列の並びと両方を見る
+     * （以前は文字列だけを見ていたため、承認者2・確認者が添付をダウンロードできなかった）。 */
+    return Array.isArray(arr) && arr.some(function (x) { return x === userId || (x && typeof x === 'object' && x.id === userId); });
   } catch (e) {
     return false;
   }
@@ -4065,14 +4071,15 @@ function jsonIdListIncludes(jsonText, userId) {
 async function canAccessWorkflowFile(env, fileId, authedUserId, uploadedBy) {
   if (uploadedBy && uploadedBy === authedUserId) return true;
   if (await isAdminUser(env, authedUserId)) return true;
-  var row = await env.DB.prepare(
+  /* 「再利用する」で同じ添付を持つ申請が複数ある時も、どれか1件の関係者なら見られるよう全件を見る */
+  var wfFileRows = await env.DB.prepare(
     "SELECT applicantId, approver1Id, approver2Json, finalApproverId, confirmerJson FROM workflow_requests WHERE fileNames LIKE ?"
-  ).bind('%' + fileId + '%').first();
-  if (!row) return false;
-  if (row.applicantId === authedUserId || row.approver1Id === authedUserId || row.finalApproverId === authedUserId) return true;
-  if (jsonIdListIncludes(row.approver2Json, authedUserId)) return true;
-  if (jsonIdListIncludes(row.confirmerJson, authedUserId)) return true;
-  return false;
+  ).bind('%' + fileId + '%').all();
+  return (wfFileRows.results || []).some(function (row) {
+    if (row.applicantId === authedUserId || row.approver1Id === authedUserId || row.finalApproverId === authedUserId) return true;
+    if (jsonIdListIncludes(row.approver2Json, authedUserId)) return true;
+    return jsonIdListIncludes(row.confirmerJson, authedUserId);
+  });
 }
 
 /* タスク添付ファイル（/files/taskfile/:id）へのアクセス権を確認する（上と同様の趣旨）。
