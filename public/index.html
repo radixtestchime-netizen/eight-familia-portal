@@ -590,7 +590,15 @@
   .props-table .col-resizer:hover::after, .props-table .col-resizer.is-dragging::after { background: var(--accent, #2b6cb0); top: 0; height: 100%; }
   .props-table.is-col-resized { table-layout: fixed; }
   .props-table.is-col-resized td { overflow: hidden; text-overflow: ellipsis; }
+  .props-table.is-col-resized td > .prop-name-btn { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
   body.is-col-resizing, body.is-col-resizing * { cursor: col-resize !important; user-select: none !important; }
+  /* 2026-12-11 小さい画面では標題を全部出さずに「…」で切り、申請日から右（状況・処理者・ボタン）を枠の中に収める。
+   * 標題の列が残りの幅だけを使う（width:100% と max-width:0 の組み合わせ）。列をドラッグで動かした後はその幅を使う。 */
+  @media (max-width: 1440px) {
+    .props-table.wf-fit-title:not(.is-col-resized) th.wf-title-col { width: 100%; }
+    .props-table.wf-fit-title:not(.is-col-resized) td.wf-title-col { max-width: 0; width: 100%; overflow: hidden; text-overflow: ellipsis; }
+    .props-table.wf-fit-title:not(.is-col-resized) td.wf-title-col > * { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+  }
   .prop-name-btn { background: none; border: none; font: inherit; font-weight: 700; color: var(--accent); cursor: pointer; padding: 0; text-align: left; }
   .prop-name-btn:hover { text-decoration: underline; }
 
@@ -7810,11 +7818,37 @@
     });
   }
 
+  function markWorkflowTitleColumns() {
+    ['mine', 'approve', 'all', 'drafts'].forEach(function (k) {
+      var body = document.getElementById('wf-' + k + '-table-body');
+      var table = body && body.closest('table');
+      if (!table) return;
+      var ths = Array.prototype.slice.call(table.querySelectorAll('thead th'));
+      var idx = -1;
+      ths.forEach(function (th, i) { if (th.textContent.replace(/\s/g, '') === '標題') idx = i; });
+      if (idx < 0) return;
+      table.classList.add('wf-fit-title');
+      ths[idx].classList.add('wf-title-col');
+      Array.prototype.forEach.call(body.rows, function (tr) {
+        var td = tr.cells[idx];
+        if (td && !td.classList.contains('wf-title-col')) {
+          td.classList.add('wf-title-col');
+          if (!td.title) td.title = td.textContent.trim();
+        }
+      });
+    });
+  }
+
   function setupWorkflowResizableTables() {
     ['mine', 'approve', 'all', 'drafts'].forEach(function (k) {
       var body = document.getElementById('wf-' + k + '-table-body');
-      if (body) setupResizableTable(body.closest('table'), k);
+      if (body) {
+        setupResizableTable(body.closest('table'), k);
+        /* 一覧は描き直すたびに行が入れ替わるので、そのたびに標題の列へ印を付け直す */
+        if (window.MutationObserver) new MutationObserver(markWorkflowTitleColumns).observe(body, { childList: true });
+      }
     });
+    markWorkflowTitleColumns();
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', setupWorkflowResizableTables);
   else setupWorkflowResizableTables();
