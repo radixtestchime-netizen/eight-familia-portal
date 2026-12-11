@@ -977,6 +977,26 @@ async function ensureFacilitySchema(env) {
   } catch (e) {
     try { await env.DB.prepare('ALTER TABLE portal_events ADD COLUMN facilityIdsJson TEXT').run(); } catch (e2) { /* 同時に別の処理が足した等 */ }
   }
+  /* 2026-12-11 サイボウズと同じ施設（ソファ席・会議室）を、最初の1回だけ入れる（おでんの指示）。
+   * 印の行（app_flags）で1回きりにするので、管理者が後で消したり名前を変えたりしても戻らない。
+   * 同時に走っても INSERT OR IGNORE の changes で1つの処理だけが入れる。 */
+  try {
+    await env.DB.prepare('CREATE TABLE IF NOT EXISTS app_flags (key TEXT PRIMARY KEY, value TEXT)').run();
+    var seedNow = new Date().toISOString();
+    var seedFlag = await env.DB.prepare("INSERT OR IGNORE INTO app_flags (key, value) VALUES ('facility_seed_20261211', ?)").bind(seedNow).run();
+    if (seedFlag && seedFlag.meta && seedFlag.meta.changes === 1) {
+      var seedCount = await env.DB.prepare('SELECT COUNT(*) AS n FROM facilities').first();
+      var seedBase = (seedCount && seedCount.n) || 0;
+      var seedNames = ['ソファ席', '会議室'];
+      var seedStmts = [];
+      for (var si = 0; si < seedNames.length; si++) {
+        var dup = await env.DB.prepare('SELECT id FROM facilities WHERE name = ?').bind(seedNames[si]).first();
+        if (dup) continue;
+        seedStmts.push(env.DB.prepare('INSERT INTO facilities (id, name, sortOrder, createdAt) VALUES (?, ?, ?, ?)').bind(crypto.randomUUID(), seedNames[si], seedBase + si, seedNow));
+      }
+      if (seedStmts.length) await env.DB.batch(seedStmts);
+    }
+  } catch (e) { /* 入れられなくても施設の画面は動く（管理者が手で足せる） */ }
   facilitySchemaReady = true;
 }
 
@@ -2215,6 +2235,17 @@ async function handleApi(pathname, request, env, authedUserId) {
   }
 
   if (resource === 'properties') {
+    /* 2026-12-11 管理者だけ削除できる（誤登録・試しの登録を消すため。おでんの合図）。
+     * ほかの記録から使われている時は消さずに 409（先にそちらを消す）。 */
+    if (request.method === 'DELETE' && id) {
+      if (!(await isAdminUser(env, authedUserId))) return json({ error: 'forbidden' }, 403);
+      var delRow_properties = await env.DB.prepare('SELECT id FROM properties WHERE id = ?').bind(id).first();
+      if (!delRow_properties) return json({ error: 'not_found' }, 404);
+      var used_progress_records = await env.DB.prepare('SELECT COUNT(*) AS n FROM progress_records WHERE propertyId = ?').bind(id).first();
+      if (used_progress_records && used_progress_records.n > 0) return json({ error: 'in_use', usedBy: '契約・審査進捗', count: used_progress_records.n }, 409);
+      await env.DB.prepare('DELETE FROM properties WHERE id = ?').bind(id).run();
+      return json({ ok: true });
+    }
     if (request.method === 'GET' && !id) {
       var listResult = await env.DB.prepare('SELECT * FROM properties').all();
       return json(listResult.results || []);
@@ -2236,6 +2267,17 @@ async function handleApi(pathname, request, env, authedUserId) {
   }
 
   if (resource === 'progress') {
+    /* 2026-12-11 管理者だけ削除できる（誤登録・試しの登録を消すため）。銀行の拡張の行も一緒に消す。 */
+    if (request.method === 'DELETE' && id) {
+      if (!(await isAdminUser(env, authedUserId))) return json({ error: 'forbidden' }, 403);
+      var delRow_progress = await env.DB.prepare('SELECT id FROM progress_records WHERE id = ?').bind(id).first();
+      if (!delRow_progress) return json({ error: 'not_found' }, 404);
+      await env.DB.batch([
+        env.DB.prepare('DELETE FROM progress_bank_ext WHERE id = ?').bind(id),
+        env.DB.prepare('DELETE FROM progress_records WHERE id = ?').bind(id)
+      ]);
+      return json({ ok: true });
+    }
     if (request.method === 'GET' && !id) {
       /* 2026-12-11 1つのSQLで両方の表の列を合わせて読むと、D1の「1回で返せる列の数」を超えて
        * 「too many columns in result set」で500になっていた（本番の契約・審査進捗が開けなかった）。
@@ -2269,6 +2311,17 @@ async function handleApi(pathname, request, env, authedUserId) {
   }
 
   if (resource === 'properties2') {
+    /* 2026-12-11 管理者だけ削除できる（誤登録・試しの登録を消すため。おでんの合図）。
+     * ほかの記録から使われている時は消さずに 409（先にそちらを消す）。 */
+    if (request.method === 'DELETE' && id) {
+      if (!(await isAdminUser(env, authedUserId))) return json({ error: 'forbidden' }, 403);
+      var delRow_properties2 = await env.DB.prepare('SELECT id FROM properties2 WHERE id = ?').bind(id).first();
+      if (!delRow_properties2) return json({ error: 'not_found' }, 404);
+      var used_deals2 = await env.DB.prepare('SELECT COUNT(*) AS n FROM deals2 WHERE property2Id = ?').bind(id).first();
+      if (used_deals2 && used_deals2.n > 0) return json({ error: 'in_use', usedBy: '案件進捗', count: used_deals2.n }, 409);
+      await env.DB.prepare('DELETE FROM properties2 WHERE id = ?').bind(id).run();
+      return json({ ok: true });
+    }
     if (request.method === 'GET' && !id) {
       await autoAdvanceProperty2Statuses(env);
       var p2ListResult = await env.DB.prepare('SELECT * FROM properties2 ORDER BY propertyNo').all();
@@ -2373,6 +2426,15 @@ async function handleApi(pathname, request, env, authedUserId) {
   }
 
   if (resource === 'customers') {
+    /* 2026-12-11 管理者だけ削除できる（誤登録・試しの登録を消すため。おでんの合図）。
+     * ほかの記録から使われている時は消さずに 409（先にそちらを消す）。 */
+    if (request.method === 'DELETE' && id) {
+      if (!(await isAdminUser(env, authedUserId))) return json({ error: 'forbidden' }, 403);
+      var delRow_customers = await env.DB.prepare('SELECT id FROM customers WHERE id = ?').bind(id).first();
+      if (!delRow_customers) return json({ error: 'not_found' }, 404);
+      await env.DB.prepare('DELETE FROM customers WHERE id = ?').bind(id).run();
+      return json({ ok: true });
+    }
     if (request.method === 'GET' && !id) {
       var custListResult = await env.DB.prepare('SELECT * FROM customers ORDER BY customerNo').all();
       return json((custListResult.results || []).map(parseCustomerRow));
