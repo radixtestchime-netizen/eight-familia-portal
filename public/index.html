@@ -104,10 +104,22 @@
   .nav-link { font-size: 13px; font-weight: 600; color: var(--text-muted); cursor: pointer; background: none; border: none; font-family: inherit; padding: 0; }
   .nav-link:hover { color: var(--accent); }
   .divider-v { width: 1px; height: 28px; background: var(--border); }
+  /* 上の帯の右側。文字は折らない（折れそうな幅では、すき間を詰める → 社訓を出さない、の順）。 */
+  .topbar-actions { display: flex; align-items: center; gap: 28px; min-width: 0; }
+  .topbar-actions > * { flex-shrink: 0; }
+  .topbar .brand { flex-shrink: 0; }
+  .topbar .brand-name, .topbar .brand-sub { white-space: nowrap; }
+  .topbar-actions .admin-link, .topbar-actions .icon-btn { white-space: nowrap; }
+  .topbar-actions .user-chip { min-width: 0; }
+  .topbar-actions .user-meta { min-width: 0; }
+  .topbar-actions .user-name, .topbar-actions .user-dept { max-width: 11em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .topbar-actions .company-motto { flex: 0 1 auto; min-width: 0; }
   .company-motto { display: flex; align-items: center; gap: 10px; }
   .company-motto-label { font-size: 10.5px; font-weight: 700; color: var(--accent); background: var(--accent-soft); padding: 3px 10px; border-radius: 999px; letter-spacing: 0.05em; flex-shrink: 0; }
-  .company-motto-text { font-size: 14px; font-weight: 700; color: var(--text); letter-spacing: 0.01em; white-space: nowrap; }
-  @media (max-width: 1300px) { .company-motto-text { white-space: normal; } }
+  .company-motto-text { font-size: 14px; font-weight: 700; color: var(--text); letter-spacing: 0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  @media (max-width: 1400px) { .topbar-actions { gap: 16px; } }
+  /* 社訓は途中で切らない。全部入らない幅では、次の区切り線ごと出さない。 */
+  @media (max-width: 1240px) { .topbar-actions .company-motto, .topbar-actions .company-motto + .divider-v { display: none; } }
 
   .user-chip { display: flex; align-items: center; gap: 10px; cursor: pointer; }
   .avatar { width: 32px; height: 32px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 700; flex-shrink: 0; }
@@ -455,7 +467,11 @@
   .gw-ev.is-redacted { background: var(--surface-sunken); border-style: dashed; box-shadow: none; color: var(--text-muted); }
   .gw-ev.is-redacted .gw-ev-title { font-weight: 500; }
   .gw-empty { padding: 36px 20px; text-align: center; font-size: 12.5px; color: var(--text-faint); }
-  .gw-note { display: flex; flex-wrap: wrap; gap: 2px 16px; margin: 0; padding: 8px 20px; font-size: 11px; line-height: 1.65; color: var(--text-muted); border-bottom: 1px solid var(--border); }
+  .gw-note { position: relative; display: flex; flex-wrap: wrap; gap: 2px 16px; margin: 0; padding: 8px 20px; font-size: 11px; line-height: 1.65; color: var(--text-muted); border-bottom: 1px solid var(--border); }
+  .gw-note-text { display: flex; flex-wrap: wrap; gap: 2px 16px; margin: 0; flex: 1 1 auto; min-width: 0; }
+  /* 「詳しく」はスマホ幅だけ（下の max-width:600px で出す）。チェック欄は見えないが、キーボードでは届く。 */
+  .gw-note-toggle { position: absolute; width: 1px; height: 1px; margin: 0; opacity: 0; pointer-events: none; }
+  .gw-note-more { display: none; }
   .gw-note.is-error { color: var(--sun); }
   @media (max-width: 600px) {
     .cal-head { flex-wrap: wrap; gap: 10px; padding: 14px 14px; }
@@ -469,7 +485,15 @@
     .gw-name-main { display: block; font-size: 12px; }
     .gw-name-sub { display: block; font-size: 9.5px; line-height: 13px; }
     .gw-cell { height: 38px; }
-    .gw-note { padding: 8px 14px; font-size: 10.5px; }
+    .gw-note { position: relative; flex-wrap: nowrap; align-items: baseline; gap: 8px; padding: 7px 14px; font-size: 10.5px; }
+    .gw-note-text { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .gw-note-more { display: block; flex-shrink: 0; margin: -7px -6px -7px 0; padding: 7px 6px; font-weight: 700; color: var(--accent); cursor: pointer; white-space: nowrap; }
+    .gw-note-more::after { content: '詳しく'; }
+    .gw-note-toggle:checked ~ .gw-note-more::after { content: '閉じる'; }
+    .gw-note-toggle:checked ~ .gw-note-text { white-space: normal; overflow: visible; }
+    .gw-note-toggle:checked ~ .gw-note-text span { display: block; }
+    .gw-note-toggle:checked ~ .gw-note-text span + span { margin-top: 3px; }
+    .gw-note-toggle:focus-visible ~ .gw-note-more { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 6px; }
   }
 
   /* ---- 施設の選択（予定の登録画面） ---- */
@@ -730,6 +754,11 @@
    * 一度動かすと列の幅を固定し、表が枠より広くなったら横にずらして見る。ダブルクリックで元に戻す。 */
   .props-table.is-col-resizable th { position: relative; }
   .cal-gw.is-col-resizable thead th:not(.gw-name) { position: relative; }
+  /* 2026-12-11 予定のドラッグ移動 */
+  body.is-event-dragging, body.is-event-dragging * { cursor: grabbing !important; user-select: none; }
+  .cal-drag-ghost { position: fixed; left: 0; top: 0; z-index: 9999; pointer-events: none; opacity: .92; box-shadow: 0 8px 24px rgba(20, 30, 50, .18); border-radius: 8px; transform-origin: 0 0; }
+  .is-drag-source { opacity: .35; }
+  .gw-cell.is-drop-target, .cal-cell.is-drop-target { background: color-mix(in srgb, var(--accent-soft) 75%, var(--surface)) !important; box-shadow: inset 0 0 0 2px var(--accent); }
   .cal-gw .col-resizer { position: absolute; top: 0; right: -5px; width: 10px; height: 100%; cursor: col-resize; z-index: 3; touch-action: none; }
   .cal-gw .col-resizer::after { content: ''; position: absolute; left: 4px; top: 25%; height: 50%; width: 2px; border-radius: 1px; background: var(--border); opacity: 0; transition: opacity .15s; }
   .cal-gw thead tr:hover .col-resizer::after { opacity: 1; }
@@ -853,7 +882,7 @@
     /* 画面右側（社訓・管理者メニュー・ユーザー・表示設定・ログアウト）が
        1行に収まらない場合は折り返す。社訓は装飾的な表示のため、狭い画面では
        実際に使う操作ボタンを優先して非表示にする。 */
-    .topbar-actions { flex: 1 1 auto; flex-wrap: wrap; justify-content: flex-end; row-gap: 10px; }
+    .topbar-actions { flex: 1 1 auto; justify-content: flex-end; gap: 12px; }
     .topbar-actions .company-motto,
     .topbar-actions .divider-v { display: none; }
 
@@ -880,6 +909,26 @@
        自動的に拡大されてしまい、却って見えづらく操作しづらくなるため、
        スマートフォン表示では入力欄の文字サイズを16px以上に統一する。 */
     input, select, textarea { font-size: 16px; }
+  }
+
+  @media (max-width: 760px) {
+    #screen-portal .topbar { column-gap: 8px; row-gap: 4px; }
+    #screen-portal .topbar .brand { order: 1; flex: 1 1 0; min-width: 0; gap: 10px; }
+    #screen-portal .topbar .brand-mark { width: 36px; height: 36px; }
+    #screen-portal .topbar .brand > div:last-child { min-width: 0; }
+    #screen-portal .topbar .brand-name, #screen-portal .topbar .brand-sub { overflow: hidden; text-overflow: ellipsis; }
+    #screen-portal .topbar-actions { display: contents; }
+    #screen-portal .topbar-bell { order: 2; flex-shrink: 0; }
+    #screen-portal .topbar-actions .user-chip { order: 3; flex: 0 1 auto; gap: 8px; margin-left: 4px; }
+    /* 段を分ける見えない行（高さ0。上下の row-gap 4px×2 で段の間は8px） */
+    #screen-portal .topbar::after { content: ''; order: 4; flex: 0 0 100%; height: 0; }
+    #screen-portal .topbar-actions > .admin-link,
+    #screen-portal .topbar-actions > .icon-btn { order: 5; flex: 1 1 auto; justify-content: center; min-width: 0; padding: 6px 8px; }
+  }
+  @media (max-width: 360px) {
+    #screen-portal .topbar-actions .user-meta { display: none; }
+    #screen-portal .topbar-actions > .admin-link,
+    #screen-portal .topbar-actions > .icon-btn { font-size: 11.5px; padding: 6px 6px; gap: 4px; }
   }
 
   @media (max-width: 480px) {
@@ -922,6 +971,17 @@
   #app-refresh-fab.is-spinning svg { animation: app-refresh-spin 0.6s linear; }
   @keyframes app-refresh-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
   @media (max-width: 860px) { #app-refresh-fab { display: flex; } }
+  /* 丸い更新ボタン（46px＋下16px）が、ページの一番下の行や注記に重ならないよう、その分を空ける。 */
+  @media (max-width: 860px) { #screen-portal .footer-row { padding: 16px 20px 78px; } }
+  /* 週表示：狭い幅で、今日の日付の丸（12/11 など）がマスからはみ出して切れないようにする。 */
+  @media (max-width: 480px) {
+    .cal-cell.is-week-cell { padding: 6px 4px; }
+    .cal-cell .today.is-wide { padding: 3px 5px; font-size: 11px; font-variant-numeric: tabular-nums; }
+  }
+  @media (max-width: 360px) {
+    .cal-cell.is-week-cell { padding: 6px 2px; font-size: 11px; }
+    .cal-cell .today.is-wide { padding: 2px 3px; font-size: 10.5px; letter-spacing: -0.02em; }
+  }
 
   /* ---- 日程アンケート ---- */
   .poll-subsec { margin-top: 10px; padding-top: 20px; border-top: 1px solid var(--border-soft); }
@@ -1006,7 +1066,7 @@
           <div class="brand-sub">社内ポータル</div>
         </div>
       </div>
-      <div class="topbar-actions" style="display:flex; align-items:center; gap:28px;">
+      <div class="topbar-actions">
         <div class="company-motto">
           <span class="company-motto-label">社訓</span>
           <span class="company-motto-text">全力で泣き、全力で笑い、全力で生きろ</span>
@@ -1017,7 +1077,7 @@
           管理者メニュー
         </button>
         <div class="divider-v"></div>
-        <div style="position:relative;">
+        <div class="topbar-bell" style="position:relative;">
           <button class="icon-btn" id="notif-bell-btn" type="button" data-action="toggle-notif-panel" title="新着お知らせ" style="position:relative; padding:8px;">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 10-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 01-3.46 0"/></svg>
             <span class="badge-count" id="notif-unread-badge" style="display:none; position:absolute; top:2px; right:2px; margin:0;"></span>
@@ -3678,7 +3738,7 @@
   </div>
 </div>
 
-<button id="app-refresh-fab" type="button" data-action="app-refresh" title="画面を更新" aria-label="画面を更新"
+<button id="app-refresh-fab" type="button" data-action="app-refresh" title="画面を更新" aria-label="画面を更新">
   <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 11-3-6.7"/><path d="M21 3v6h-6"/></svg>
 </button>
 
@@ -5446,6 +5506,130 @@
     }).catch(function () { /* best-effort */ });
   }
 
+  /* ==== 2026-12-11 予定をドラッグして別の日へ動かす（グループ週表示・週・月） ====
+   * 自分が作った予定だけ動かせる（編集の決まりと同じ）。時刻・参加者・施設はそのままで日付だけ変える。
+   * 施設が重なる日に落とした時はサーバーが409を返すので、元のままにして理由を出す。
+   * 指で触る時は画面を送る動きを優先し、ドラッグはマウス・ペンだけ。 */
+  var calDrag = null;
+  var calDragSuppressClick = false;
+  function calDragFindEvent(id) {
+    return portalEventsData.filter(function (e) { return e.id === id; })[0] || null;
+  }
+  function calDragCanMove(ev) {
+    return !!(ev && currentUser && ev.creatorId === currentUser._id && !ev.isRedacted);
+  }
+  function calDragTargetCell(x, y) {
+    var el = document.elementFromPoint(x, y);
+    if (!el) return null;
+    var cell = el.closest('td.gw-cell[data-date], .cal-cell[data-date]');
+    if (!cell || cell.classList.contains('is-out')) return null;
+    return cell;
+  }
+  function calDragClearTarget() {
+    document.querySelectorAll('.is-drop-target').forEach(function (c) { c.classList.remove('is-drop-target'); });
+  }
+  function calDragEnd() {
+    if (!calDrag) return;
+    if (calDrag.ghost && calDrag.ghost.parentNode) calDrag.ghost.parentNode.removeChild(calDrag.ghost);
+    if (calDrag.src) calDrag.src.classList.remove('is-drag-source');
+    document.body.classList.remove('is-event-dragging');
+    calDragClearTarget();
+    calDrag = null;
+  }
+  function calMoveEventToDate(ev, newDate) {
+    var body = {
+      title: ev.title || '',
+      eventDate: newDate,
+      allDay: !!ev.allDay,
+      startTime: ev.allDay ? null : (ev.startTime || null),
+      endTime: ev.allDay ? null : (ev.endTime || null),
+      location: ev.location || '',
+      memo: ev.memo || '',
+      isPrivate: !!ev.isPrivate,
+      tag: ev.tag || null,
+      participantIds: (ev.participants || []).map(function (pp) { return pp.id; }).filter(Boolean),
+      facilityIds: Array.isArray(ev.facilityIds) ? ev.facilityIds : []
+    };
+    var oldDate = ev.eventDate;
+    ev.eventDate = newDate; // すぐ動いたように見せ、だめなら戻す
+    renderCalendarBanner('「' + (ev.title || '予定') + '」を ' + newDate.slice(5).replace('-', '/') + ' に移動しています…');
+    fetch('/api/portal-events/' + encodeURIComponent(ev.id), {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, j: j }; });
+    }).then(function (res) {
+      if (!res.ok) {
+        ev.eventDate = oldDate;
+        if (res.j && res.j.error === 'facility_conflict') {
+          /* facilityConflictMessage は登録画面用のHTMLなので、案内の帯には文字だけにして出す */
+          var tmp = document.createElement('div');
+          tmp.innerHTML = String(facilityConflictMessage(res.j.conflicts || [], newDate)).replace(/<br\s*\/?>/gi, ' ');
+          renderCalendarBanner('移動できませんでした。' + tmp.textContent.replace('時間か施設を変えてから保存してください。', '別の日に動かすか、予定を開いて時間か施設を変えてください。'));
+        } else {
+          renderCalendarBanner('移動できませんでした（' + ((res.j && res.j.error) || '通信の失敗') + '）。もう一度お試しください。');
+        }
+        loadGoogleCalendar();
+        return;
+      }
+      loadGoogleCalendar();
+      renderCalendarBanner(res.j && res.j.googleSynced === false
+        ? '「' + (ev.title || '予定') + '」を移動しました（ポータル内のみ。Googleカレンダーには反映されていません）。'
+        : '「' + (ev.title || '予定') + '」を ' + newDate.slice(5).replace('-', '/') + ' に移動しました。');
+    }).catch(function () {
+      ev.eventDate = oldDate;
+      renderCalendarBanner('移動できませんでした（通信の失敗）。もう一度お試しください。');
+      loadGoogleCalendar();
+    });
+  }
+  document.addEventListener('pointerdown', function (e) {
+    if (e.button !== 0 || e.pointerType === 'touch') return;
+    var src = e.target.closest && e.target.closest('.gw-ev[data-id], .cal-chip[data-action="open-portal-event"][data-id]');
+    if (!src) return;
+    var ev = calDragFindEvent(src.dataset.id);
+    if (!calDragCanMove(ev)) return;
+    calDrag = { src: src, ev: ev, x0: e.clientX, y0: e.clientY, started: false, ghost: null, target: null };
+  });
+  document.addEventListener('pointermove', function (e) {
+    if (!calDrag) return;
+    if (!calDrag.started) {
+      if (Math.abs(e.clientX - calDrag.x0) + Math.abs(e.clientY - calDrag.y0) < 6) return;
+      calDrag.started = true;
+      var r = calDrag.src.getBoundingClientRect();
+      var g = calDrag.src.cloneNode(true);
+      g.classList.add('cal-drag-ghost');
+      g.removeAttribute('data-action');
+      g.style.width = Math.max(120, Math.min(240, r.width)) + 'px';
+      document.body.appendChild(g);
+      calDrag.ghost = g;
+      calDrag.src.classList.add('is-drag-source');
+      document.body.classList.add('is-event-dragging');
+    }
+    e.preventDefault();
+    calDrag.ghost.style.transform = 'translate(' + (e.clientX + 10) + 'px,' + (e.clientY + 8) + 'px)';
+    var cell = calDragTargetCell(e.clientX, e.clientY);
+    if (cell !== calDrag.target) {
+      calDragClearTarget();
+      if (cell) cell.classList.add('is-drop-target');
+      calDrag.target = cell;
+    }
+  });
+  document.addEventListener('pointerup', function (e) {
+    if (!calDrag) return;
+    var d = calDrag;
+    if (!d.started) { calDrag = null; return; } // ただのクリック（詳細を開く）
+    calDragSuppressClick = true;
+    setTimeout(function () { calDragSuppressClick = false; }, 0);
+    var cell = calDragTargetCell(e.clientX, e.clientY);
+    calDragEnd();
+    if (cell && cell.dataset.date && cell.dataset.date !== d.ev.eventDate) calMoveEventToDate(d.ev, cell.dataset.date);
+  });
+  document.addEventListener('pointercancel', calDragEnd);
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && calDrag) calDragEnd(); });
+  /* ドラッグを終えた直後のクリック（詳細が開く・新規登録が開く）を1回だけ止める */
+  document.addEventListener('click', function (e) {
+    if (calDragSuppressClick) { e.stopPropagation(); e.preventDefault(); calDragSuppressClick = false; }
+  }, true);
+
   /* ==== スケジュール：グループ週表示・空き時間の確認・施設の予約 ====
    * 使い方はサイボウズOfficeのスケジュールと同じ（グループ週表示・空き時間・施設予約）、
    * 見た目はこのポータルの部品と色（CSS変数）に合わせる。 */
@@ -5664,7 +5848,7 @@
 
     /* 案内は表の上に置く（下だと30人ぶん流した先で気づかれない） */
     var html = failed ? '<p class="gw-note is-error">予定を読み込めませんでした。少し待ってから開き直してください。</p>'
-      : (!opt.isFacility ? '<p class="gw-note"><span>ポータルで登録した予定を表示しています（Googleカレンダーだけにある予定は、日・週・月の表示で確認できます）。</span><span>空いている所を押すと、その日・その人を参加者に入れて予定を追加できます。</span><span>見出しの右端をドラッグすると列の幅を変えられます（ダブルクリックで元に戻す）。</span></p>' : '');
+      : (!opt.isFacility ? '<div class="gw-note"><input type="checkbox" class="gw-note-toggle" id="gw-note-toggle" aria-label="案内を全部表示する"><p class="gw-note-text"><span>ポータルで登録した予定を表示しています（Googleカレンダーだけにある予定は、日・週・月の表示で確認できます）。</span><span>空いている所を押すと、その日・その人を参加者に入れて予定を追加できます。</span><span>自分の予定はつかんで別の日へ動かせます。見出しの右端をドラッグすると列の幅を変えられます（ダブルクリックで元に戻す）。</span></p><label class="gw-note-more" for="gw-note-toggle"></label></div>' : '');
     html += '<div class="cal-gw-scroll"><table class="cal-gw"><colgroup><col class="gw-name-col">' +
       dayKeys.map(function () { return '<col>'; }).join('') + '</colgroup><thead><tr>' +
       '<th class="gw-name" scope="col">' + esc(opt.isFacility ? '施設' : (opt.label + '　' + rows.length + '人')) + '</th>';
