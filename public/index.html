@@ -5321,38 +5321,41 @@
     var ev = portalEventsData.filter(function (e) { return e.id === id; })[0];
     if (!ev) return;
     var isCreator = !!(currentUser && ev.creatorId === currentUser._id);
+    /* 2026-12-11 アプリ全体の仕様：他の人の予定も変更できる（先方の要望）。
+     * 中身が伏せられている非公開の予定だけは変えられない。削除は作った本人だけ。 */
+    var canEdit = !!currentUser && !ev.isRedacted;
     peModalEventId = id;
-    peModalReadOnly = !isCreator;
+    peModalReadOnly = !canEdit;
     peModalSeriesId = ev.seriesId || null;
-    document.getElementById('event-modal-title').textContent = isCreator ? '予定を編集' : '予定の詳細';
+    document.getElementById('event-modal-title').textContent = canEdit ? '予定を編集' : '予定の詳細';
     document.getElementById('pe-title').value = ev.title || '';
-    document.getElementById('pe-title').disabled = !isCreator;
+    document.getElementById('pe-title').disabled = !canEdit;
     document.getElementById('pe-date').value = ev.eventDate || '';
-    document.getElementById('pe-date').disabled = !isCreator;
+    document.getElementById('pe-date').disabled = !canEdit;
     document.getElementById('pe-allday').checked = !!ev.allDay;
-    document.getElementById('pe-allday').disabled = !isCreator;
+    document.getElementById('pe-allday').disabled = !canEdit;
     peBuildTimeSelectsOnce();
     peSetTimeSelects('pe-start-hour', 'pe-start-min', ev.startTime || null);
-    document.getElementById('pe-start-hour').disabled = !isCreator;
-    document.getElementById('pe-start-min').disabled = !isCreator;
+    document.getElementById('pe-start-hour').disabled = !canEdit;
+    document.getElementById('pe-start-min').disabled = !canEdit;
     peSetTimeSelects('pe-end-hour', 'pe-end-min', ev.endTime || null);
-    document.getElementById('pe-end-hour').disabled = !isCreator;
-    document.getElementById('pe-end-min').disabled = !isCreator;
+    document.getElementById('pe-end-hour').disabled = !canEdit;
+    document.getElementById('pe-end-min').disabled = !canEdit;
     document.getElementById('pe-location').value = ev.location || '';
-    document.getElementById('pe-location').disabled = !isCreator;
+    document.getElementById('pe-location').disabled = !canEdit;
     document.getElementById('pe-memo').value = ev.memo || '';
-    document.getElementById('pe-memo').disabled = !isCreator;
+    document.getElementById('pe-memo').disabled = !canEdit;
     updateUrlPreview('pe-location', 'pe-location-links');
     updateUrlPreview('pe-memo', 'pe-memo-links');
     document.getElementById('pe-private').checked = !!ev.isPrivate;
-    document.getElementById('pe-private').disabled = !isCreator;
-    renderTagPicker(ev.tag || null, !isCreator);
+    document.getElementById('pe-private').disabled = !canEdit;
+    renderTagPicker(ev.tag || null, !canEdit);
     updatePeTimeRowVisibility();
     renderParticipantCheckboxes((ev.participants || []).map(function (p) { return p.id; }));
-    setParticipantCheckboxesDisabled(!isCreator);
-    peInitFacilities(ev.facilityIds || [], !isCreator);
-    document.getElementById('pe-fb-row').style.display = isCreator ? '' : 'none';
-    document.getElementById('pe-group-buttons').style.display = isCreator ? 'flex' : 'none';
+    setParticipantCheckboxesDisabled(!canEdit);
+    peInitFacilities(ev.facilityIds || [], !canEdit);
+    document.getElementById('pe-fb-row').style.display = canEdit ? '' : 'none';
+    document.getElementById('pe-group-buttons').style.display = canEdit ? 'flex' : 'none';
     /* 既存の予定を編集するときは、必ずその日だけの単発更新になる
      * （期間指定・毎週登録は新規作成のときだけ選べる）。 */
     document.getElementById('pe-repeat-mode-wrap').style.display = 'none';
@@ -5367,17 +5370,17 @@
       peDeleteBtn.style.display = isCreator ? '' : 'none';
       peDeleteSeriesBtn.style.display = 'none';
     }
-    document.getElementById('pe-save-btn').style.display = isCreator ? '' : 'none';
+    document.getElementById('pe-save-btn').style.display = canEdit ? '' : 'none';
     var noteEl = document.getElementById('pe-meta-note');
     if (noteEl) {
       noteEl.style.display = 'block';
       if (ev.isRedacted) {
         noteEl.textContent = '作成者：' + (ev.creatorName || '') + '　※この予定は非公開に設定されているため、日時以外の内容（件名・場所・メモ・参加者）は表示されません。';
       } else if (ev.isPrivate) {
-        noteEl.textContent = '作成者：' + (ev.creatorName || '') + '　非公開設定のため、Googleカレンダーには反映されません（「表示する人を選択」だけで見ている人には日時のみが伝わります）。' + (isCreator ? '' : '　※この予定は作成者のみ編集・削除できます。');
+        noteEl.textContent = '作成者：' + (ev.creatorName || '') + '　非公開設定のため、Googleカレンダーには反映されません（「表示する人を選択」だけで見ている人には日時のみが伝わります）。' + (isCreator ? '' : '　※削除は作成者のみできます。');
       } else {
         var syncNote = ev.googleSynced ? '　Googleカレンダーにも反映済みです。' : '　Googleカレンダーには未反映です（作成者が連携していない、または書き込み権限がありません）。';
-        noteEl.textContent = '作成者：' + (ev.creatorName || '') + syncNote + (isCreator ? '' : '　※この予定は作成者のみ編集・削除できます。');
+        noteEl.textContent = '作成者：' + (ev.creatorName || '') + syncNote + (isCreator ? '' : '　※削除は作成者のみできます。');
       }
       if (ev.seriesId && isCreator) {
         noteEl.textContent += '　※期間指定／毎週登録で作成された予定の1件です。編集するとこの日だけが更新されます。';
@@ -5507,7 +5510,7 @@
   }
 
   /* ==== 2026-12-11 予定をドラッグして別の日へ動かす（グループ週表示・週・月） ====
-   * 自分が作った予定だけ動かせる（編集の決まりと同じ）。時刻・参加者・施設はそのままで日付だけ変える。
+   * だれの予定でも動かせる（編集の決まりと同じ。中身が伏せられた非公開の予定だけは不可）。時刻・参加者・施設はそのままで日付だけ変える。
    * 施設が重なる日に落とした時はサーバーが409を返すので、元のままにして理由を出す。
    * 指で触る時は画面を送る動きを優先し、ドラッグはマウス・ペンだけ。 */
   var calDrag = null;
@@ -5516,7 +5519,7 @@
     return portalEventsData.filter(function (e) { return e.id === id; })[0] || null;
   }
   function calDragCanMove(ev) {
-    return !!(ev && currentUser && ev.creatorId === currentUser._id && !ev.isRedacted);
+    return !!(ev && currentUser && !ev.isRedacted); // 他の人の予定も動かせる（中身が伏せられた非公開だけは不可）
   }
   function calDragTargetCell(x, y) {
     var el = document.elementFromPoint(x, y);
@@ -5848,7 +5851,7 @@
 
     /* 案内は表の上に置く（下だと30人ぶん流した先で気づかれない） */
     var html = failed ? '<p class="gw-note is-error">予定を読み込めませんでした。少し待ってから開き直してください。</p>'
-      : (!opt.isFacility ? '<div class="gw-note"><input type="checkbox" class="gw-note-toggle" id="gw-note-toggle" aria-label="案内を全部表示する"><p class="gw-note-text"><span>ポータルで登録した予定を表示しています（Googleカレンダーだけにある予定は、日・週・月の表示で確認できます）。</span><span>空いている所を押すと、その日・その人を参加者に入れて予定を追加できます。</span><span>自分の予定はつかんで別の日へ動かせます。見出しの右端をドラッグすると列の幅を変えられます（ダブルクリックで元に戻す）。</span></p><label class="gw-note-more" for="gw-note-toggle"></label></div>' : '');
+      : (!opt.isFacility ? '<div class="gw-note"><input type="checkbox" class="gw-note-toggle" id="gw-note-toggle" aria-label="案内を全部表示する"><p class="gw-note-text"><span>ポータルで登録した予定を表示しています（Googleカレンダーだけにある予定は、日・週・月の表示で確認できます）。</span><span>空いている所を押すと、その日・その人を参加者に入れて予定を追加できます。</span><span>予定はつかんで別の日へ動かせます。見出しの右端をドラッグすると列の幅を変えられます（ダブルクリックで元に戻す）。</span></p><label class="gw-note-more" for="gw-note-toggle"></label></div>' : '');
     html += '<div class="cal-gw-scroll"><table class="cal-gw"><colgroup><col class="gw-name-col">' +
       dayKeys.map(function () { return '<col>'; }).join('') + '</colgroup><thead><tr>' +
       '<th class="gw-name" scope="col">' + esc(opt.isFacility ? '施設' : (opt.label + '　' + rows.length + '人')) + '</th>';

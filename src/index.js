@@ -4181,9 +4181,14 @@ async function handleApi(pathname, request, env, authedUserId) {
       });
     }
     if (request.method === 'PUT' && id) {
-      var peExisting = await env.DB.prepare('SELECT creatorId, isPrivate, googleEventId, facilityIdsJson FROM portal_events WHERE id = ?').bind(id).first();
+      var peExisting = await env.DB.prepare('SELECT creatorId, isPrivate, googleEventId, facilityIdsJson, participantsJson FROM portal_events WHERE id = ?').bind(id).first();
       if (!peExisting) return json({ error: 'not_found' }, 404);
-      if (peExisting.creatorId !== authedUserId) return json({ error: 'forbidden' }, 403);
+      /* 2026-12-11 アプリ全体の仕様：他の人の予定も変更できる（先方の要望。サイボウズと同じ）。
+       * ただし中身が伏せられる非公開の予定（作成者・参加者以外から見て）は変えられない。削除は作成者だけのまま。 */
+      var peEditorInvolved = peExisting.creatorId === authedUserId || parsePortalEventRow({ participantsJson: peExisting.participantsJson }).participants.some(function (p) { return p.id === authedUserId; });
+      var peHiddenToEditor = !peEditorInvolved && (peExisting.isPrivate || isRememberedPrivateGid(peExisting.creatorId, peExisting.googleEventId));
+      if (peHiddenToEditor) return json({ error: 'forbidden' }, 403);
+      var peCreatorId = peExisting.creatorId;
       var peUpdateData;
       try { peUpdateData = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
       if (!peUpdateData || !peUpdateData.title || !peUpdateData.eventDate) {
@@ -4209,7 +4214,7 @@ async function handleApi(pathname, request, env, authedUserId) {
         if (peUpdConflicts.length) return json({ error: 'facility_conflict', conflicts: peUpdConflicts }, 409);
         peUpdateData.facilityGuardIds = peUpdFacilityIds;
       }
-      var peUpdWritten = await updatePortalEvent(env, id, peUpdateData, authedUserId);
+      var peUpdWritten = await updatePortalEvent(env, id, peUpdateData, peCreatorId); // 作成者は参加者から外さない
       if (peUpdWritten === null) {
         /* 確かめた直後に別の人が同じ施設を取った */
         var peRaceConflicts = await findFacilityConflicts(env, {
@@ -4220,11 +4225,11 @@ async function handleApi(pathname, request, env, authedUserId) {
       }
       var updatedRow = parsePortalEventRow(await env.DB.prepare('SELECT * FROM portal_events WHERE id = ?').bind(id).first());
       /* 公開に戻した予定は、同僚の表示で伏せるための控えからも外す */
-      if (!updatedRow.isPrivate) forgetPrivateGid(authedUserId, updatedRow.googleEventId);
+      if (!updatedRow.isPrivate) forgetPrivateGid(peCreatorId, updatedRow.googleEventId);
       /* もとから非公開で、Googleの予定とつながっている予定（＝本人がGoogle側で非公開にした予定）：
        * Googleから消さず、Google側も非公開のまま内容だけ直す。 */
       if (updatedRow.isPrivate && updatedRow.googleEventId && peExisting.isPrivate && peExisting.googleEventId) {
-        var privEmails = await lookupUserEmails(env, updatedRow.participants.map(function (p) { return p.id; }).filter(function (pid) { return pid !== authedUserId; }));
+        var privEmails = await lookupUserEmails(env, updatedRow.participants.map(function (p) { return p.id; }).filter(function (pid) { return pid !== peCreatorId; }));
         var privSync = await syncPortalEventToGoogle(env, 'update', updatedRow, privEmails);
         if (privSync.googleEventId && privSync.googleEventId !== updatedRow.googleEventId) {
           await env.DB.prepare('UPDATE portal_events SET googleEventId = ? WHERE id = ?').bind(privSync.googleEventId, id).run();
@@ -4240,7 +4245,7 @@ async function handleApi(pathname, request, env, authedUserId) {
         }
         return json({ id: id, googleSynced: false });
       }
-      var updateEmails = await lookupUserEmails(env, updatedRow.participants.map(function (p) { return p.id; }).filter(function (pid) { return pid !== authedUserId; }));
+      var updateEmails = await lookupUserEmails(env, updatedRow.participants.map(function (p) { return p.id; }).filter(function (pid) { return pid !== peCreatorId; }));
       var updateSync = await syncPortalEventToGoogle(env, 'update', updatedRow, updateEmails);
       if (updateSync.googleEventId !== updatedRow.googleEventId) {
         await env.DB.prepare('UPDATE portal_events SET googleEventId = ? WHERE id = ?').bind(updateSync.googleEventId, id).run();
