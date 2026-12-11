@@ -582,6 +582,15 @@
   .props-table td { font-size: 13px; color: var(--text); padding: 12px 16px; white-space: nowrap; border-bottom: 1px solid var(--border-soft); }
   .props-table tbody tr:last-child td { border-bottom: none; }
   .props-table tbody tr:hover { background: var(--surface-alt); }
+  /* 2026-12-11 申請一覧の列の幅を、見出しの右端をドラッグして変えられる（小さいパソコン向け）。
+   * 一度動かすと列の幅を固定し、表が枠より広くなったら横にずらして見る。ダブルクリックで元に戻す。 */
+  .props-table.is-col-resizable th { position: relative; }
+  .props-table .col-resizer { position: absolute; top: 0; right: -5px; width: 10px; height: 100%; cursor: col-resize; z-index: 2; touch-action: none; }
+  .props-table .col-resizer::after { content: ''; position: absolute; left: 4px; top: 25%; height: 50%; width: 2px; border-radius: 1px; background: var(--border); }
+  .props-table .col-resizer:hover::after, .props-table .col-resizer.is-dragging::after { background: var(--accent, #2b6cb0); top: 0; height: 100%; }
+  .props-table.is-col-resized { table-layout: fixed; }
+  .props-table.is-col-resized td { overflow: hidden; text-overflow: ellipsis; }
+  body.is-col-resizing, body.is-col-resizing * { cursor: col-resize !important; user-select: none !important; }
   .prop-name-btn { background: none; border: none; font: inherit; font-weight: 700; color: var(--accent); cursor: pointer; padding: 0; text-align: left; }
   .prop-name-btn:hover { text-decoration: underline; }
 
@@ -2016,7 +2025,7 @@
       </div>
 
       <div id="wf-tab-panel-all" style="display:none;">
-        <p class="admin-note" style="margin:0 0 14px;">自分が承認者（承認者1・承認者2・最終承認者のいずれか）に設定されている申請を、対応済みのものも含めてすべて表示します。</p>
+        <p class="admin-note" style="margin:0 0 14px;">自分が承認者（承認者1・承認者2・最終承認者のいずれか）か確認者に設定されている申請を、対応済みのものも含めてすべて表示します。見出しの右端をドラッグすると列の幅を変えられます（ダブルクリックで元に戻ります）。</p>
         <div class="props-table-wrap" style="overflow-x:auto;">
           <table class="props-table">
             <thead><tr><th>申請NO</th><th>種別</th><th>標題</th><th>申請者</th><th>申請日</th><th>状況</th><th>現在の処理者</th><th></th></tr></thead>
@@ -7732,6 +7741,83 @@
       loadWorkflowRequests();
     }).catch(function () { renderWorkflowBanner('error'); });
   }
+
+  /* ---- 申請一覧の列の幅を変える（送信・未処理・受信・下書きの4つの表） ----
+   * 見出しの右端をドラッグ。幅はこのパソコンのブラウザに覚えさせる（表ごと）。
+   * 見出しの右端をダブルクリックすると、その表の幅を元（自動）に戻す。 */
+  function setupResizableTable(table, key) {
+    if (!table || table.dataset.colResizable) return;
+    table.dataset.colResizable = '1';
+    table.classList.add('is-col-resizable');
+    var ths = Array.prototype.slice.call(table.querySelectorAll('thead th'));
+    var storeKey = 'wfColWidths:' + key;
+    function applyWidths(ws) {
+      ths.forEach(function (th, i) { th.style.width = ws[i] + 'px'; });
+      table.style.width = ws.reduce(function (a, b) { return a + b; }, 0) + 'px';
+      table.style.minWidth = '0';
+      table.classList.add('is-col-resized');
+    }
+    function currentWidths() {
+      return ths.map(function (th) { return Math.round(th.getBoundingClientRect().width); });
+    }
+    function resetWidths() {
+      ths.forEach(function (th) { th.style.width = ''; });
+      table.style.width = '';
+      table.style.minWidth = '';
+      table.classList.remove('is-col-resized');
+      try { localStorage.removeItem(storeKey); } catch (e) {}
+    }
+    try {
+      var saved = JSON.parse(localStorage.getItem(storeKey) || 'null');
+      if (Array.isArray(saved) && saved.length === ths.length && saved.every(function (n) { return typeof n === 'number' && n > 0; })) applyWidths(saved);
+    } catch (e) {}
+    ths.forEach(function (th, i) {
+      if (i === ths.length - 1) return; // 一番右（ボタンの列）は動かさない
+      var h = document.createElement('span');
+      h.className = 'col-resizer';
+      h.setAttribute('aria-hidden', 'true');
+      h.title = 'ドラッグで列の幅を変える（ダブルクリックで元に戻す）';
+      h.addEventListener('pointerdown', function (ev) {
+        if (ev.button !== undefined && ev.button !== 0) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        var ws = currentWidths();
+        if (!ws[i]) return; // 表が隠れている時
+        applyWidths(ws);
+        var startX = ev.clientX, startW = ws[i];
+        h.classList.add('is-dragging');
+        document.body.classList.add('is-col-resizing');
+        try { h.setPointerCapture(ev.pointerId); } catch (e) {}
+        function move(e) {
+          ws[i] = Math.max(48, Math.round(startW + (e.clientX - startX)));
+          applyWidths(ws);
+        }
+        function up() {
+          h.classList.remove('is-dragging');
+          document.body.classList.remove('is-col-resizing');
+          h.removeEventListener('pointermove', move);
+          h.removeEventListener('pointerup', up);
+          h.removeEventListener('pointercancel', up);
+          try { localStorage.setItem(storeKey, JSON.stringify(ws)); } catch (e) {}
+        }
+        h.addEventListener('pointermove', move);
+        h.addEventListener('pointerup', up);
+        h.addEventListener('pointercancel', up);
+      });
+      h.addEventListener('dblclick', function (ev) { ev.preventDefault(); ev.stopPropagation(); resetWidths(); });
+      h.addEventListener('click', function (ev) { ev.stopPropagation(); });
+      th.appendChild(h);
+    });
+  }
+
+  function setupWorkflowResizableTables() {
+    ['mine', 'approve', 'all', 'drafts'].forEach(function (k) {
+      var body = document.getElementById('wf-' + k + '-table-body');
+      if (body) setupResizableTable(body.closest('table'), k);
+    });
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', setupWorkflowResizableTables);
+  else setupWorkflowResizableTables();
 
   function workflowRemindConfirmers(id) {
     if (!window.confirm('まだ確認していない確認者に、もう一度お知らせ・メールを送ります。よろしいですか？')) return;
