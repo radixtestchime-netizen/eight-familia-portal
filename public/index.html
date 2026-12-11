@@ -418,19 +418,22 @@
   .cal-group-chip.is-active { background: var(--accent-solid-bg); border-color: var(--accent-solid-bg); color: var(--accent-solid-text); }
   .cal-group-chip.is-facility { border-style: dashed; }
   .cal-group-chip.is-facility.is-active { border-style: solid; }
-  .cal-gw-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .cal-gw-scroll { overflow: auto; -webkit-overflow-scrolling: touch; max-height: calc(100vh - 69px - 24px); max-height: calc(100dvh - 69px - 24px); overscroll-behavior: contain; }
+  /* 2026-12-11 検品：下の社員へ送っても日付の見出しが残るように上に固定。左上の角は一番手前 */
+  .cal-gw thead th { position: sticky; top: 0; z-index: 3; }
+  .cal-gw thead th.gw-name { z-index: 4; }
   .cal-gw { --gw-today: color-mix(in srgb, var(--accent-soft) 50%, var(--surface)); --gw-today-line: color-mix(in srgb, var(--accent) 38%, var(--surface)); --gw-sat: color-mix(in srgb, var(--sat) 3%, var(--surface)); --gw-sun: color-mix(in srgb, var(--sun) 4%, var(--surface)); border-collapse: separate; border-spacing: 0; width: 100%; min-width: 980px; table-layout: fixed; }
   .cal-gw col.gw-name-col { width: 188px; }
   .cal-gw th, .cal-gw td { border-bottom: 1px solid var(--border); border-left: 1px solid var(--border-soft); vertical-align: top; }
   .cal-gw tbody tr:last-child th, .cal-gw tbody tr:last-child td { border-bottom: none; }
   .cal-gw thead th { background: var(--surface-alt); padding: 7px 6px 6px; text-align: center; font-weight: 700; color: var(--text-muted); line-height: 20px; white-space: nowrap; }
-  .cal-gw thead th.is-sat { background: color-mix(in srgb, var(--sat) 4%, var(--surface-alt)); }
+  .cal-gw thead th.is-sat { background: color-mix(in srgb, var(--sat) 8%, var(--surface-alt)); }
   .cal-gw thead th.is-sun, .cal-gw thead th.is-holiday { background: color-mix(in srgb, var(--sun) 5%, var(--surface-alt)); }
   .cal-gw thead th.is-today { background: color-mix(in srgb, var(--accent-soft) 70%, var(--surface-alt)); box-shadow: inset 1px 0 0 var(--gw-today-line), inset -1px 0 0 var(--gw-today-line); }
   .gw-dh-date { font-size: 13px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; letter-spacing: 0.01em; }
   .gw-dh-dow { font-size: 10.5px; font-weight: 600; margin-left: 4px; color: var(--text-muted); }
   .gw-dh.is-sat .gw-dh-date, .gw-dh.is-sat .gw-dh-dow { color: var(--sat); }
-  .gw-dh.is-sun .gw-dh-date, .gw-dh.is-sun .gw-dh-dow, .gw-dh.is-holiday .gw-dh-date, .gw-dh.is-holiday .gw-dh-dow { color: var(--sun); }
+  .gw-dh.is-sun .gw-dh-date, .gw-dh.is-sun .gw-dh-dow, .gw-dh.is-holiday .gw-dh-date, .gw-dh.is-holiday .gw-dh-dow { color: color-mix(in srgb, var(--sun) 82%, var(--text)); }
   .gw-dh-hol { display: block; margin-top: 1px; font-size: 9.5px; font-weight: 600; line-height: 1.3; color: var(--sun); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .gw-dh.is-today .gw-dh-date { display: inline-block; padding: 0 8px; border-radius: 999px; background: var(--accent-solid-bg); color: var(--accent-solid-text); }
   .gw-dh.is-today .gw-dh-dow { color: var(--accent); }
@@ -438,7 +441,7 @@
   .cal-gw thead .gw-name { z-index: 3; background: var(--surface-alt); font-size: 11px; font-weight: 600; color: var(--text-muted); vertical-align: middle; padding-top: 7px; padding-bottom: 6px; font-variant-numeric: tabular-nums; }
   .gw-name-in { display: flex; align-items: baseline; gap: 8px; min-width: 0; line-height: 16px; }
   .gw-name-main { flex: 0 1 auto; min-width: 0; font-size: 12.5px; font-weight: 700; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .gw-name-sub { flex: 1 1 0; min-width: 0; font-size: 10.5px; font-weight: 500; color: var(--text-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .gw-name-sub { flex: 1 1 0; min-width: 0; font-size: 10.5px; font-weight: 500; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .gw-self-badge { display: inline-block; margin-left: 6px; font-size: 9.5px; font-weight: 700; line-height: 14px; padding: 0 6px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); vertical-align: 1px; }
   .cal-gw tr.is-self .gw-name { box-shadow: inset 3px 0 0 var(--accent); }
   .cal-gw tbody tr:hover .gw-name { background: var(--surface-alt); }
@@ -753,14 +756,15 @@
   /* 2026-12-11 申請一覧の列の幅を、見出しの右端をドラッグして変えられる（小さいパソコン向け）。
    * 一度動かすと列の幅を固定し、表が枠より広くなったら横にずらして見る。ダブルクリックで元に戻す。 */
   .props-table.is-col-resizable th { position: relative; }
-  .cal-gw.is-col-resizable thead th:not(.gw-name) { position: relative; }
+  /* 見出しは上に固定（sticky）しているので、取っ手の位置の基準はそのまま使える */
   /* 2026-12-11 予定のドラッグ移動 */
   body.is-event-dragging, body.is-event-dragging * { cursor: grabbing !important; user-select: none; }
   .cal-drag-ghost { position: fixed; left: 0; top: 0; z-index: 9999; pointer-events: none; opacity: .92; box-shadow: 0 8px 24px rgba(20, 30, 50, .18); border-radius: 8px; transform-origin: 0 0; }
   .is-drag-source { opacity: .35; }
   .gw-cell.is-drop-target, .cal-cell.is-drop-target { background: color-mix(in srgb, var(--accent-soft) 75%, var(--surface)) !important; box-shadow: inset 0 0 0 2px var(--accent); }
-  .cal-gw .col-resizer { position: absolute; top: 0; right: -5px; width: 10px; height: 100%; cursor: col-resize; z-index: 3; touch-action: none; }
-  .cal-gw .col-resizer::after { content: ''; position: absolute; left: 4px; top: 25%; height: 50%; width: 2px; border-radius: 1px; background: var(--border); opacity: 0; transition: opacity .15s; }
+  .cal-gw .col-resizer { position: absolute; top: 0; right: 0; width: 8px; height: 100%; cursor: col-resize; z-index: 3; touch-action: none; }
+  .cal-gw .col-resizer::after { content: ''; position: absolute; left: 4px; top: 25%; height: 50%; width: 2px; border-radius: 1px; background: var(--border); opacity: .55; transition: opacity .15s; }
+  .cal-gw .col-resizer::after { left: 5px; }
   .cal-gw thead tr:hover .col-resizer::after { opacity: 1; }
   .cal-gw .col-resizer:hover::after, .cal-gw .col-resizer.is-dragging::after { background: var(--accent, #2b6cb0); top: 0; height: 100%; opacity: 1; }
   .cal-gw.is-col-resized { min-width: 0; }
@@ -5820,8 +5824,8 @@
     var tag = ev.tag ? PORTAL_EVENT_TAGS_BY_KEY[ev.tag] : null;
     var tagHtml = '';
     if (tag) {
-      var border = relLuminance(tag.color) > 0.5 ? ' box-shadow: inset 0 0 0 1px var(--border);' : '';
-      tagHtml = '<span class="gw-ev-tag" style="background:' + tag.color + '; color:' + calendarColorTextColor(tag.color) + ';' + border + '">' + esc(tag.label) + '</span>';
+      /* 2026-12-11 検品：白い字では明暗比が足りない色があるため、淡い地＋同じ色相の濃い字にする（全色で4.5以上） */
+      tagHtml = '<span class="gw-ev-tag" style="background:color-mix(in srgb, ' + tag.color + ' 14%, var(--surface)); color:color-mix(in srgb, ' + tag.color + ' 45%, var(--text)); box-shadow: inset 0 0 0 1px color-mix(in srgb, ' + tag.color + ' 38%, var(--surface));">' + esc(tag.label) + '</span>';
     }
     var title = ev.title || '（件名なし）';
     var tip = (timeText ? timeText + (ev.endTime && !ev.allDay ? '〜' + String(ev.endTime).slice(0, 5) : '') + ' ' : '') + title;
