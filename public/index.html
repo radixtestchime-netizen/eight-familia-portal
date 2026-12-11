@@ -746,17 +746,51 @@
   /* ---------- PROPERTIES (物件情報) ---------- */
   .props-wrap { padding: 40px 48px 64px; }
   .prop-banner { font-size: 12.5px; line-height: 1.6; padding: 12px 16px; border-radius: 10px; margin-bottom: 20px; background: var(--amber-soft); color: var(--amber-text); }
-  .props-table-wrap { border: 1px solid var(--border); border-radius: 14px; background: var(--surface); }
-  .props-table { width: 100%; border-collapse: collapse; }
-  .props-table th { text-align: left; font-size: 11px; font-weight: 700; color: var(--text-muted); background: var(--surface-alt); padding: 12px 16px; white-space: nowrap; border-bottom: 1px solid var(--border); }
-  .props-table th:first-child, .props-table td:first-child { border-top-left-radius: 14px; }
-  .props-table td { font-size: 13px; color: var(--text); padding: 12px 16px; white-space: nowrap; border-bottom: 1px solid var(--border-soft); }
+  /* 2026-12-11 表の共通の型。
+   * 枠（.props-table-wrap）が縦横に送る。見出しは上に固定、物件名の列（.c-main）は左に固定、
+   * 固定する操作の列（.c-act-sticky）は右に固定。右に続きがある時は枠の右端に影（.has-more-right は JS が付ける）。
+   * 列の型：.num＝数字（右寄せ・等幅）／.date＝日付（等幅）／.memo＝自由記述（最大240px・2行で切る）。 */
+  .props-table-wrap { border: 1px solid var(--border); border-radius: 14px; background: var(--surface); overflow: auto; max-height: max(420px, calc(100vh - 132px)); }
+  .props-table-wrap.has-more-right { box-shadow: inset -20px 0 16px -16px rgb(0 0 0 / .16); }
+  .props-table { width: 100%; border-collapse: separate; border-spacing: 0; }
+  .props-table th { text-align: left; font-size: 11px; font-weight: 700; color: var(--text-muted); background: var(--surface-alt); height: 40px; padding: 0 16px; white-space: nowrap; border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 3; }
+  .props-table td { font-size: 13px; color: var(--text); height: 48px; padding: 0 16px; white-space: nowrap; border-bottom: 1px solid var(--border-soft); }
   .props-table tbody tr:last-child td { border-bottom: none; }
-  .props-table tbody tr:hover { background: var(--surface-alt); }
+  .props-table tbody tr:hover td { background: var(--surface-alt); }
+  .props-table .num { font-variant-numeric: tabular-nums; }
+  .props-table .date { font-variant-numeric: tabular-nums; }
+  .props-table td.memo { white-space: normal; max-width: 240px; }
+  /* 幅は120〜240pxの間で、表の空きに合わせて伸び縮みする（1280でも全部の列が枠に入るように） */
+  .props-table .memo-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; min-width: 120px; max-width: 240px; line-height: 1.35; overflow-wrap: anywhere; }
+  .props-table td a { color: var(--accent); font-weight: 700; text-decoration: none; }
+  .props-table td a:hover { text-decoration: underline; }
+  /* 行の中のボタンは高さ28px（行の高さ48pxを変えない） */
+  .props-table .row-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+  .props-table .row-btn { display: inline-flex; align-items: center; justify-content: center; height: 28px; padding: 0 12px; font-size: 12px; border-radius: 8px; white-space: nowrap; }
+  .props-table .row-btn.btn-text { padding: 0 8px; font-size: 11.5px; }
+  .props-table .row-btn.is-danger { color: var(--sun); }
+  .props-table .row-btn.is-quiet { color: var(--text-muted); }
+  /* 空の時は表の中に1行 */
+  .props-table tr.is-empty-row td, .props-table tr.is-empty-row:hover td { height: auto; padding: 32px 16px; text-align: center; font-size: 13px; color: var(--text-muted); white-space: normal; background: none; }
+  @media (min-width: 601px) {
+    .props-table .num { text-align: right; }
+    .props-table th.c-main, .props-table td.c-main { position: sticky; left: 0; }
+    .props-table td.c-main { z-index: 1; background: var(--surface); }
+    .props-table th.c-main { z-index: 4; }
+    .props-table-wrap.is-stuck-left .c-main { box-shadow: inset -1px 0 0 var(--border), 8px 0 10px -8px rgb(0 0 0 / .16); }
+    .props-table th.c-act-sticky, .props-table td.c-act-sticky { position: sticky; right: 0; box-shadow: inset 1px 0 0 var(--border-soft); }
+    .props-table td.c-act-sticky { z-index: 1; background: var(--surface); }
+    .props-table th.c-act-sticky { z-index: 4; }
+    .props-table-wrap.has-more-right .c-act-sticky { box-shadow: inset 1px 0 0 var(--border), -8px 0 10px -8px rgb(0 0 0 / .16); }
+  }
   /* 2026-12-11 申請一覧の列の幅を、見出しの右端をドラッグして変えられる（小さいパソコン向け）。
-   * 一度動かすと列の幅を固定し、表が枠より広くなったら横にずらして見る。ダブルクリックで元に戻す。 */
-  .props-table.is-col-resizable th { position: relative; }
-  /* 見出しは上に固定（sticky）しているので、取っ手の位置の基準はそのまま使える */
+   * 一度動かすと列の幅を固定し、表が枠より広くなったら横にずらして見る。ダブルクリックで元に戻す。
+   * 見出しは上に固定（sticky）しているので、取っ手の位置の基準はそのまま使える。 */
+  /* 2026-12-11 管理者だけの削除ボタン（誤登録・試しの登録を消す） */
+  .admin-only { display: none !important; }
+  body.is-admin .admin-only { display: inline-flex !important; }
+  .rec-del-btn { color: var(--danger, #b42318); border-color: color-mix(in srgb, var(--danger, #b42318) 35%, var(--border)); }
+  .rec-del-btn:hover { background: color-mix(in srgb, var(--danger, #b42318) 8%, var(--surface)); }
   /* 2026-12-11 予定のドラッグ移動 */
   body.is-event-dragging, body.is-event-dragging * { cursor: grabbing !important; user-select: none; }
   .cal-drag-ghost { position: fixed; left: 0; top: 0; z-index: 9999; pointer-events: none; opacity: .92; box-shadow: 0 8px 24px rgba(20, 30, 50, .18); border-radius: 8px; transform-origin: 0 0; }
@@ -771,16 +805,54 @@
   .props-table .col-resizer { position: absolute; top: 0; right: -5px; width: 10px; height: 100%; cursor: col-resize; z-index: 2; touch-action: none; }
   .props-table .col-resizer::after { content: ''; position: absolute; left: 4px; top: 25%; height: 50%; width: 2px; border-radius: 1px; background: var(--border); }
   .props-table .col-resizer:hover::after, .props-table .col-resizer.is-dragging::after { background: var(--accent, #2b6cb0); top: 0; height: 100%; }
-  .props-table.is-col-resized { table-layout: fixed; }
-  .props-table.is-col-resized td { overflow: hidden; text-overflow: ellipsis; }
-  .props-table.is-col-resized td > .prop-name-btn { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+  /* 列の幅を決めた後の切り方は、表の形で見せる幅（601以上）だけに効かせる（600以下はカード） */
+  @media (min-width: 601px) {
+    .props-table.is-col-resized { table-layout: fixed; }
+    .props-table.is-col-resized td { overflow: hidden; text-overflow: ellipsis; }
+    .props-table.is-col-resized td > .prop-name-btn { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+  }
   body.is-col-resizing, body.is-col-resizing * { cursor: col-resize !important; user-select: none !important; }
   /* 2026-12-11 小さい画面では標題を全部出さずに「…」で切り、申請日から右（状況・処理者・ボタン）を枠の中に収める。
    * 標題の列が残りの幅だけを使う（width:100% と max-width:0 の組み合わせ）。列をドラッグで動かした後はその幅を使う。 */
-  @media (max-width: 1440px) {
+  @media (min-width: 601px) and (max-width: 1440px) {
     .props-table.wf-fit-title:not(.is-col-resized) th.wf-title-col { width: 100%; }
     .props-table.wf-fit-title:not(.is-col-resized) td.wf-title-col { max-width: 0; width: 100%; overflow: hidden; text-overflow: ellipsis; }
     .props-table.wf-fit-title:not(.is-col-resized) td.wf-title-col > * { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+  }
+  /* 601〜900（縦持ちのタブレットなど）は標題を1文字まで潰さない。最小幅を与えて、足りない分は横に送る。 */
+  @media (min-width: 601px) and (max-width: 900px) {
+    .props-table.wf-fit-title:not(.is-col-resized) th.wf-title-col { min-width: 200px; }
+  }
+  /* 2026-12-11 スマホ（600以下）の一覧は、1件を1枚のカードにして縦に並べる（横ずらしはしない）。
+   * 並び：何の行か（.c-main）→ 状態の札（.c-status）→ 日付（.date）→ 金額（.num）→ ほか → 操作（.c-act）。
+   * 空の欄（中身が無い td）は出さない。押す所は高さ40px以上。 */
+  @media (max-width: 600px) {
+    .props-table-wrap, .props-table-wrap.has-more-right { border: 0; border-radius: 0; background: none; overflow: visible; max-height: none; box-shadow: none; }
+    /* 列の幅をドラッグで決めた時に JS が表へ直接入れる幅（style属性）を、カードでは使わない */
+    .props-table, .props-table tbody { display: block; width: 100% !important; min-width: 0 !important; }
+    .props-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    .props-table tbody tr { display: flex; flex-direction: column; gap: 7px; margin: 0 0 10px; padding: 10px 16px 14px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); }
+    .props-table tbody tr:last-child { margin-bottom: 0; }
+    .props-table td, .props-table tbody tr:hover td { display: grid; grid-template-columns: 7.5em minmax(0, 1fr); align-items: baseline; column-gap: 12px; height: auto; padding: 0; border: 0; background: none; white-space: normal; overflow-wrap: anywhere; text-align: left; max-width: none; line-height: 1.5; }
+    .props-table td::before { content: attr(data-label); font-size: 11px; font-weight: 700; color: var(--text-muted); }
+    .props-table td.c-main, .props-table td.c-status, .props-table td.c-act, .props-table tr.is-empty-row td { display: block; }
+    .props-table td.c-main::before, .props-table td.c-status::before, .props-table td.c-act::before, .props-table tr.is-empty-row td::before { content: none; }
+    .props-table td.c-main { order: -4; }
+    .props-table td.c-main .prop-name-btn { display: flex; align-items: center; width: 100%; min-height: 40px; padding: 6px 0; font-size: 15px; line-height: 1.4; }
+    .props-table td.c-status { order: -3; margin: 0 0 3px; }
+    .props-table td.date { order: -2; }
+    .props-table td.num { order: -1; }
+    .props-table td a { display: inline-flex; align-items: center; min-height: 40px; }
+    .props-table td.memo, .props-table .memo-text { max-width: none; }
+    .props-table .memo-text { display: block; min-width: 0; line-height: 1.5; }
+    .props-table td.c-act { order: 9; margin-top: 5px; padding-top: 12px; border-top: 1px solid var(--border-soft); }
+    .props-table .row-actions { flex-wrap: wrap; justify-content: flex-start; gap: 8px; }
+    .props-table .row-btn, .props-table .row-btn.btn-text { flex: 1 1 auto; height: 40px; padding: 0 14px; font-size: 13px; }
+    .props-table .row-btn.btn-text { border: 1px solid var(--border-soft); border-radius: 8px; }
+    .props-table tr.is-empty-row { padding: 0; }
+    /* 空の欄は出さない（上の display の指定より後ろに置いて、札・操作の欄にも効かせる） */
+    .props-table td:empty, .props-table td.sp-hide { display: none; }
+    .props-table tr.is-empty-row td { padding: 28px 16px; }
   }
   .prop-name-btn { background: none; border: none; font: inherit; font-weight: 700; color: var(--accent); cursor: pointer; padding: 0; text-align: left; }
   .prop-name-btn:hover { text-decoration: underline; }
@@ -826,7 +898,9 @@
   .progress-search-row { display: flex; align-items: flex-end; gap: 14px; flex-wrap: wrap; }
   .progress-search-field { display: flex; flex-direction: column; gap: 5px; min-width: 150px; }
   .progress-search-field label { font-size: 11px; font-weight: 700; color: var(--text-muted); }
-  .progress-search-field input, .progress-search-field select { padding: 8px 10px; font-size: 12.5px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); }
+  .progress-search-field input, .progress-search-field select, .admin-head .admin-select { box-sizing: border-box; height: 37px; padding: 0 10px; font-size: 12.5px; font-family: inherit; border: 1px solid var(--border); border-radius: 8px; background-color: var(--surface); color: var(--text); }
+  .progress-search-field select, .admin-head select.admin-select { -webkit-appearance: none; appearance: none; padding-right: 30px; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23808590' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 10px center; }
+  .progress-search-field input[type="date"] { -webkit-appearance: none; appearance: none; min-width: 150px; }
   .progress-search-sep { font-size: 12px; color: var(--text-faint); padding-bottom: 8px; }
 
   .section-block { border: 1px solid var(--border); border-radius: 14px; margin-top: 22px; overflow: hidden; }
@@ -1765,7 +1839,6 @@
     <div class="admin-wrap">
       <div class="admin-head">
         <div>
-          <div class="admin-eyebrow">マニュアル</div>
           <h1>マニュアル</h1>
           <p>マニュアル・社内資料をフォルダに分けて共有します。閲覧・ダウンロードはどなたでも可能です。フォルダの作成とファイルのアップロードは管理者のみ行えます。</p>
         </div>
@@ -1835,7 +1908,6 @@
     <div class="admin-wrap">
       <div class="admin-head">
         <div>
-          <div class="admin-eyebrow">金融機関情報</div>
           <h1>金融機関概要</h1>
           <p id="fin-updated-note" style="margin:6px 0 0; font-size:12px; color:var(--text-faint);"></p>
         </div>
@@ -1888,7 +1960,6 @@
     <div class="admin-wrap">
       <div class="admin-head">
         <div>
-          <div class="admin-eyebrow">共有スプレッドシート</div>
           <h1>共有スプレッドシート</h1>
           <p>用途ごとのスプレッドシートから開きたいものを選んでください（新しいタブで開きます）。</p>
         </div>
@@ -1932,7 +2003,6 @@
     <div class="admin-wrap">
       <div class="admin-head">
         <div>
-          <div class="admin-eyebrow">管理者メニュー</div>
           <h1>ユーザー管理</h1>
           <p>ユーザーごとに所属・権限を設定します。所属に応じて表示される社内ワークフローが変わります。</p>
         </div>
@@ -1977,7 +2047,6 @@
     <div class="admin-wrap">
       <div class="admin-head">
         <div>
-          <div class="admin-eyebrow">管理者メニュー</div>
           <h1>申請経路の基本マスタ設定</h1>
           <p>社内ワークフローの種類ごとに、承認者1・承認者2（全員）・最終承認者の初期値（デフォルトの申請経路）を設定します。ここで保存すると、以後どなたがその種類の申請画面を開いても初期値として反映されます（申請者は申請時にその場で変更することもできます）。管理者のうち1人が設定するだけで、全員に反映されます。</p>
         </div>
@@ -2248,7 +2317,6 @@
     <div class="props-wrap">
       <div class="admin-head">
         <div>
-          <div class="admin-eyebrow">社内ワークフロー</div>
           <h1>申請一覧</h1>
           <p>自分が申請したワークフローの状況と、自分が承認者になっているワークフローを確認できます。申請NOは全従業員を通した連番です。</p>
         </div>
@@ -2274,45 +2342,41 @@
       </div>
 
       <div id="wf-tab-panel-mine">
-        <div class="props-table-wrap" style="overflow-x:auto;">
+        <div class="props-table-wrap">
           <table class="props-table">
-            <thead><tr><th>申請NO</th><th>種別</th><th>標題</th><th>申請日</th><th>状況</th><th>現在の処理者</th><th></th></tr></thead>
-            <tbody id="wf-mine-table-body"></tbody>
+            <thead><tr><th>申請NO</th><th>種別</th><th>標題</th><th class="date">申請日</th><th>状況</th><th>現在の処理者</th><th class="c-act"></th></tr></thead>
+            <tbody id="wf-mine-table-body" data-empty="申請はまだありません。"></tbody>
           </table>
         </div>
-        <p class="admin-note" id="wf-mine-empty-note" style="display:none;">申請はまだありません。</p>
       </div>
 
       <div id="wf-tab-panel-approve" style="display:none;">
-        <div class="props-table-wrap" style="overflow-x:auto;">
+        <div class="props-table-wrap">
           <table class="props-table">
-            <thead><tr><th>申請NO</th><th>種別</th><th>標題</th><th>申請者</th><th>申請日</th><th>状況</th><th></th></tr></thead>
-            <tbody id="wf-approve-table-body"></tbody>
+            <thead><tr><th>申請NO</th><th>種別</th><th>標題</th><th>申請者</th><th class="date">申請日</th><th>状況</th><th class="c-act"></th></tr></thead>
+            <tbody id="wf-approve-table-body" data-empty="承認待ちの申請はありません。"></tbody>
           </table>
         </div>
-        <p class="admin-note" id="wf-approve-empty-note" style="display:none;">承認待ちの申請はありません。</p>
       </div>
 
       <div id="wf-tab-panel-all" style="display:none;">
         <p class="admin-note" style="margin:0 0 14px;">自分が承認者（承認者1・承認者2・最終承認者のいずれか）か確認者に設定されている申請を、対応済みのものも含めてすべて表示します。見出しの右端をドラッグすると列の幅を変えられます（ダブルクリックで元に戻ります）。</p>
-        <div class="props-table-wrap" style="overflow-x:auto;">
+        <div class="props-table-wrap">
           <table class="props-table">
-            <thead><tr><th>申請NO</th><th>種別</th><th>標題</th><th>申請者</th><th>申請日</th><th>状況</th><th>現在の処理者</th><th></th></tr></thead>
-            <tbody id="wf-all-table-body"></tbody>
+            <thead><tr><th>申請NO</th><th>種別</th><th>標題</th><th>申請者</th><th class="date">申請日</th><th>状況</th><th>現在の処理者</th><th class="c-act"></th></tr></thead>
+            <tbody id="wf-all-table-body" data-empty="自分が承認者として設定された申請はまだありません。"></tbody>
           </table>
         </div>
-        <p class="admin-note" id="wf-all-empty-note" style="display:none;">自分が承認者として設定された申請はまだありません。</p>
       </div>
 
       <div id="wf-tab-panel-drafts" style="display:none;">
         <p class="admin-note" style="margin:0 0 14px;">申請の途中で保存した下書きです。「編集する」から続きを入力して申請できます。自分の下書きのみ表示されます。</p>
-        <div class="props-table-wrap" style="overflow-x:auto;">
+        <div class="props-table-wrap">
           <table class="props-table">
-            <thead><tr><th>種別</th><th>標題</th><th>更新日時</th><th></th></tr></thead>
-            <tbody id="wf-drafts-table-body"></tbody>
+            <thead><tr><th>種別</th><th>標題</th><th class="date">更新日</th><th class="c-act"></th></tr></thead>
+            <tbody id="wf-drafts-table-body" data-empty="下書きはありません。"></tbody>
           </table>
         </div>
-        <p class="admin-note" id="wf-drafts-empty-note" style="display:none;">下書きはありません。</p>
       </div>
     </div>
 
@@ -2426,9 +2490,8 @@
     <div class="props-wrap">
       <div class="admin-head">
         <div>
-          <div class="admin-eyebrow">物件情報</div>
           <h1>販売中物件一覧</h1>
-          <p>仕入れから販売までの物件情報を一覧・登録できます。物件名をクリックすると詳細が確認できます。</p>
+          <p>仕入れから販売までの物件情報を一覧・登録できます。</p>
         </div>
         <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
           <select class="admin-select" id="prop-status-filter" style="width:auto;">
@@ -2444,17 +2507,16 @@
 
       <div id="prop-banner" class="prop-banner" style="display:none;"></div>
 
-      <div class="props-table-wrap" style="overflow-x:auto;">
+      <div class="props-table-wrap">
         <table class="props-table">
           <thead>
             <tr>
-              <th>ステータス</th><th>エンド決済予定日</th><th>金融機関</th><th>物件名</th><th>顧客名</th><th>仕入サイト</th><th>仕入サイト登録日</th><th>販売価格</th><th>販売開始予定日</th>
+              <th>ステータス</th><th class="date">エンド決済予定日</th><th>金融機関</th><th class="c-main">物件名</th><th>顧客名</th><th>仕入サイト</th><th class="date">仕入サイト登録日</th><th class="num">販売価格（円）</th><th class="date">販売開始予定日</th>
             </tr>
           </thead>
-          <tbody id="prop-table-body"></tbody>
+          <tbody id="prop-table-body" data-empty="登録された物件はまだありません。"></tbody>
         </table>
       </div>
-      <p class="admin-note" id="prop-empty-note" style="display:none;">登録された物件はまだありません。</p>
     </div>
   </section>
 
@@ -2479,6 +2541,7 @@
       <div style="display:flex; align-items:center; justify-content:space-between; gap:16px; flex-wrap:wrap;">
         <h1 id="pd-name" style="font-size:21px; font-weight:800; margin:8px 0 24px;">物件名</h1>
         <button class="btn-secondary" id="pd-edit-btn" type="button" data-action="edit-property" style="display:none;">編集する</button>
+        <button class="btn-secondary admin-only rec-del-btn" type="button" data-action="admin-delete-record" data-kind="properties">削除する</button>
       </div>
 
       <div class="props-detail-grid">
@@ -2602,9 +2665,8 @@
     <div class="props-wrap">
       <div class="admin-head">
         <div>
-          <div class="admin-eyebrow">進捗表</div>
           <h1>契約・審査 進捗一覧</h1>
-          <p>案件ごとの契約・審査の進捗を登録・検索できます。物件名をクリックすると詳細が確認できます。</p>
+          <p>案件ごとの契約・審査の進捗を登録・検索できます。</p>
         </div>
         <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
           <button class="btn-primary" id="progress-new-btn" type="button" data-action="new-progress" style="display:inline-flex; align-items:center; gap:8px;">
@@ -2652,17 +2714,16 @@
         </div>
       </div>
 
-      <div class="props-table-wrap" style="overflow-x:auto;">
+      <div class="props-table-wrap">
         <table class="props-table">
           <thead>
             <tr>
-              <th>決済日</th><th>お客様名</th><th>担当者</th><th>物件名</th><th>金融機関</th><th>サイト</th>
+              <th class="date">決済日</th><th>お客様名</th><th>担当者</th><th class="c-main">物件名</th><th>金融機関</th><th>サイト</th>
             </tr>
           </thead>
-          <tbody id="progress-table-body"></tbody>
+          <tbody id="progress-table-body" data-empty="条件に一致する進捗レコードはありません。"></tbody>
         </table>
       </div>
-      <p class="admin-note" id="progress-empty-note" style="display:none;">条件に一致する進捗レコードはありません。</p>
     </div>
   </section>
 
@@ -2687,6 +2748,7 @@
       <div style="display:flex; align-items:center; justify-content:space-between; gap:16px; flex-wrap:wrap;">
         <h1 id="pg-d-name" style="font-size:21px; font-weight:800; margin:8px 0 24px;">物件名</h1>
         <button class="btn-secondary" id="pg-d-edit-btn" type="button" data-action="edit-progress">編集する</button>
+        <button class="btn-secondary admin-only rec-del-btn" type="button" data-action="admin-delete-record" data-kind="progress">削除する</button>
       </div>
 
       <div class="props-detail-grid">
@@ -2783,7 +2845,6 @@
     <div class="props-wrap">
       <div class="admin-head">
         <div>
-          <div class="admin-eyebrow">物件登録</div>
           <h1>物件登録 一覧</h1>
           <p>物件情報とは別枠のテスト運用用の物件マスタです。ステータスが「販売中」になると販売中物件一覧に表示されます。</p>
         </div>
@@ -2801,17 +2862,16 @@
 
       <div id="p2-banner" class="prop-banner" style="display:none;"></div>
 
-      <div class="props-table-wrap" style="overflow-x:auto;">
+      <div class="props-table-wrap">
         <table class="props-table">
           <thead>
             <tr>
-              <th>物件No.</th><th>ステータス</th><th>物件名</th><th>住所</th><th>仕入価格</th><th>販売開始日</th>
+              <th>物件No.</th><th>ステータス</th><th class="c-main">物件名</th><th>住所</th><th class="num">仕入価格（円）</th><th class="date">販売開始日</th>
             </tr>
           </thead>
-          <tbody id="p2-table-body"></tbody>
+          <tbody id="p2-table-body" data-empty="登録された物件はまだありません。"></tbody>
         </table>
       </div>
-      <p class="admin-note" id="p2-empty-note" style="display:none;">登録された物件はまだありません。</p>
     </div>
   </section>
 
@@ -2839,6 +2899,7 @@
       <div style="display:flex; align-items:center; justify-content:space-between; gap:16px; flex-wrap:wrap;">
         <h1 id="p2d-name" style="font-size:21px; font-weight:800; margin:8px 0 24px;">物件名</h1>
         <button class="btn-secondary" id="p2d-edit-btn" type="button" data-action="edit-property2" style="display:none;">編集する</button>
+        <button class="btn-secondary admin-only rec-del-btn" type="button" data-action="admin-delete-record" data-kind="properties2">削除する</button>
       </div>
 
       <div id="p2-d-groups"></div>
@@ -2973,7 +3034,6 @@
     <div class="props-wrap">
       <div class="admin-head">
         <div>
-          <div class="admin-eyebrow">販売中物件一覧</div>
           <h1>販売中の物件</h1>
           <p>ステータスが「販売中」の物件のみ表示されます。「案件化」から案件進捗表への登録ができます。決済が完了すると一覧から表示が消えます。</p>
         </div>
@@ -2985,20 +3045,19 @@
 
       <div id="sale-banner" class="prop-banner" style="display:none;"></div>
 
-      <div class="props-table-wrap" style="overflow-x:auto;">
+      <div class="props-table-wrap">
         <table class="props-table">
           <thead>
             <tr>
-              <th>ステータス</th><th>エンド決済予定日</th><th>金融機関</th><th>物件名／号室</th><th>仕入サイト</th>
-              <th>抹消期日</th><th>顧客名</th><th>営業担当</th><th>営業幅</th><th>管理方法</th>
-              <th>SBJ価格</th><th>SBJマイソク</th><th>イオン価格</th><th>イオンマイソク</th>
-              <th>登記状況</th><th>備考</th><th></th>
+              <th>ステータス</th><th class="date">エンド決済予定日</th><th>金融機関</th><th class="c-main">物件名／号室</th><th class="date">仕入サイト</th>
+              <th>抹消期日</th><th>顧客名</th><th>営業担当</th><th class="num">営業幅</th><th>管理方法</th>
+              <th class="num">SBJ価格（万円）</th><th>SBJマイソク</th><th class="num">イオン価格</th><th>イオンマイソク</th>
+              <th>登記状況</th><th>備考</th><th class="c-act c-act-sticky"></th>
             </tr>
           </thead>
-          <tbody id="sale-table-body"></tbody>
+          <tbody id="sale-table-body" data-empty="販売中の物件はまだありません。"></tbody>
         </table>
       </div>
-      <p class="admin-note" id="sale-empty-note" style="display:none;">販売中の物件はまだありません。</p>
     </div>
   </section>
 
@@ -3021,9 +3080,8 @@
     <div class="props-wrap">
       <div class="admin-head">
         <div>
-          <div class="admin-eyebrow">案件進捗表</div>
           <h1>案件進捗 一覧</h1>
-          <p>「販売中物件一覧」から案件化した案件の進捗を登録・検索できます。物件名をクリックすると詳細が確認できます。</p>
+          <p>「販売中物件一覧」から案件化した案件の進捗を登録・検索できます。</p>
         </div>
       </div>
 
@@ -3065,17 +3123,16 @@
         </div>
       </div>
 
-      <div class="props-table-wrap" style="overflow-x:auto;">
+      <div class="props-table-wrap">
         <table class="props-table">
           <thead>
             <tr>
-              <th>決済日</th><th>お客様名</th><th>担当者</th><th>物件名</th><th>金融機関</th><th>サイト</th>
+              <th class="date">決済日</th><th>お客様名</th><th>担当者</th><th class="c-main">物件名</th><th>金融機関</th><th>サイト</th>
             </tr>
           </thead>
-          <tbody id="deal-table-body"></tbody>
+          <tbody id="deal-table-body" data-empty="条件に一致する案件はありません。"></tbody>
         </table>
       </div>
-      <p class="admin-note" id="deal-empty-note" style="display:none;">条件に一致する案件はありません。</p>
     </div>
   </section>
 
@@ -3225,9 +3282,8 @@
     <div class="props-wrap">
       <div class="admin-head">
         <div>
-          <div class="admin-eyebrow">進捗管理表</div>
           <h1>進捗管理表 一覧</h1>
-          <p>契約から決済までの各項目（契約・審査・日程調整・決済業務・司法書士・必要書類・公的書類・金融機関別対応）を仕入No.ごとに登録・検索できます。物件名をクリックすると詳細が確認できます。</p>
+          <p>契約から決済までの各項目（契約・審査・日程調整・決済業務・司法書士・必要書類・公的書類・金融機関別対応）を仕入No.ごとに登録・検索できます。</p>
         </div>
         <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
           <button class="btn-primary" id="pt-new-btn" type="button" data-action="new-progress-table" style="display:none; align-items:center; gap:8px;">
@@ -3275,17 +3331,16 @@
         </div>
       </div>
 
-      <div class="props-table-wrap" style="overflow-x:auto;">
+      <div class="props-table-wrap">
         <table class="props-table">
           <thead>
             <tr>
-              <th>仕入No</th><th>物件名</th><th>号室</th><th>契約者</th><th>担当者</th><th>金融機関</th><th>進捗ステータス</th><th>決済日</th>
+              <th>仕入No</th><th class="c-main">物件名</th><th>号室</th><th>契約者</th><th>担当者</th><th>金融機関</th><th>進捗ステータス</th><th class="date">決済日</th>
             </tr>
           </thead>
-          <tbody id="pt-table-body"></tbody>
+          <tbody id="pt-table-body" data-empty="条件に一致するレコードはありません。"></tbody>
         </table>
       </div>
-      <p class="admin-note" id="pt-empty-note" style="display:none;">条件に一致するレコードはありません。</p>
     </div>
   </section>
 
@@ -3414,9 +3469,8 @@
     <div class="props-wrap">
       <div class="admin-head">
         <div>
-          <div class="admin-eyebrow">賃貸空室管理表</div>
           <h1>賃貸空室管理表 一覧</h1>
-          <p>賃貸募集中の部屋を一覧で管理できます。物件名をクリックすると詳細が確認できます。</p>
+          <p>賃貸募集中の部屋を一覧で管理できます。</p>
         </div>
         <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
           <button class="btn-primary" id="vac-new-btn" type="button" data-action="new-vacancy" style="display:none; align-items:center; gap:8px;">
@@ -3437,18 +3491,17 @@
         </div>
       </div>
 
-      <div class="props-table-wrap" style="overflow-x:auto;">
+      <div class="props-table-wrap">
         <table class="props-table">
           <thead>
             <tr>
-              <th>物件名</th><th>申込状況</th><th>退去日</th><th>入居可能日</th><th>募集図面</th>
+              <th class="c-main">物件名</th><th>申込状況</th><th class="date">退去日</th><th class="date">入居可能日</th><th>募集図面</th>
               <th>キーボックス場所</th><th>キーボックスNo.</th><th>キャンペーン情報</th><th>備考</th>
             </tr>
           </thead>
-          <tbody id="vac-table-body"></tbody>
+          <tbody id="vac-table-body" data-empty="条件に一致するレコードはありません。"></tbody>
         </table>
       </div>
-      <p class="admin-note" id="vac-empty-note" style="display:none;">条件に一致するレコードはありません。</p>
     </div>
   </section>
 
@@ -3578,7 +3631,6 @@
     <div class="props-wrap">
       <div class="admin-head">
         <div>
-          <div class="admin-eyebrow">顧客マスタ</div>
           <h1>顧客マスタ 一覧</h1>
           <p>お客様情報を一元管理します。物件登録・案件進捗表の「顧客名」欄から選択して呼び出せます。</p>
         </div>
@@ -3593,17 +3645,16 @@
 
       <div id="cust-banner" class="prop-banner" style="display:none;"></div>
 
-      <div class="props-table-wrap" style="overflow-x:auto;">
+      <div class="props-table-wrap">
         <table class="props-table">
           <thead>
             <tr>
-              <th>顧客No.</th><th>氏名</th><th>カナ</th><th>営業担当</th><th>電話番号</th><th>メールアドレス</th>
+              <th>顧客No.</th><th class="c-main">氏名</th><th>カナ</th><th>営業担当</th><th class="num">電話番号</th><th>メールアドレス</th>
             </tr>
           </thead>
-          <tbody id="cust-table-body"></tbody>
+          <tbody id="cust-table-body" data-empty="登録されたお客様はまだありません。"></tbody>
         </table>
       </div>
-      <p class="admin-note" id="cust-empty-note" style="display:none;">登録されたお客様はまだありません。</p>
     </div>
   </section>
 
@@ -3630,6 +3681,7 @@
       <div style="display:flex; align-items:center; justify-content:space-between; gap:16px; flex-wrap:wrap;">
         <h1 id="custd-name" style="font-size:21px; font-weight:800; margin:8px 0 24px;">氏名</h1>
         <button class="btn-secondary" id="custd-edit-btn" type="button" data-action="edit-customer" style="display:none;">編集する</button>
+        <button class="btn-secondary admin-only rec-del-btn" type="button" data-action="admin-delete-record" data-kind="customers">削除する</button>
       </div>
 
       <div id="cust-d-groups"></div>
@@ -5513,6 +5565,45 @@
     }).catch(function () { /* best-effort */ });
   }
 
+  /* ==== 2026-12-11 管理者だけの削除（販売中物件・物件登録・契約審査進捗・顧客） ====
+   * サーバーも管理者かを確かめる。ほかの記録から使われている時は 409 で止まるので、その理由を出す。 */
+  var ADMIN_DELETE_KINDS = {
+    properties: { label: '物件', idVar: function () { return currentPropertyId; }, list: 'screen-properties', reload: function () { return loadProperties(); } },
+    properties2: { label: '物件登録', idVar: function () { return currentProperty2Id; }, list: 'screen-properties2', reload: function () { return loadProperties2(); } },
+    progress: { label: '契約・審査の進捗', idVar: function () { return currentProgressId; }, list: 'screen-progress', reload: function () { return loadProgress(); } },
+    customers: { label: '顧客', idVar: function () { return currentCustomerId; }, list: 'screen-customers', reload: function () { return loadCustomers(); } }
+  };
+  function adminDeleteRecord(kind, btn) {
+    var k = ADMIN_DELETE_KINDS[kind];
+    if (!k) return;
+    var id = k.idVar();
+    if (!id) return;
+    var section = btn && btn.closest('section');
+    var nameEl = section && section.querySelector('h1, h2, .detail-title');
+    var name = nameEl ? nameEl.textContent.trim().slice(0, 40) : '';
+    if (!window.confirm('この' + k.label + (name ? '「' + name + '」' : '') + 'を削除します。\n元に戻せません。よろしいですか？')) return;
+    if (btn) btn.disabled = true;
+    fetch('/api/' + kind + '/' + encodeURIComponent(id), { method: 'DELETE' }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, st: r.status, j: j }; });
+    }).then(function (res) {
+      if (btn) btn.disabled = false;
+      if (res.ok) {
+        Promise.resolve(k.reload()).catch(function () {}).then(function () { showScreen(k.list); });
+        return;
+      }
+      if (res.st === 409 && res.j && res.j.error === 'in_use') {
+        window.alert('この' + k.label + 'は「' + res.j.usedBy + '」の' + (res.j.count || '') + '件から使われているため削除できません。先にそちらを削除してください。');
+      } else if (res.st === 403) {
+        window.alert('削除は管理者だけができます。');
+      } else {
+        window.alert('削除できませんでした（' + ((res.j && res.j.error) || res.st) + '）。');
+      }
+    }).catch(function () {
+      if (btn) btn.disabled = false;
+      window.alert('削除できませんでした（通信の失敗）。');
+    });
+  }
+
   /* ==== 2026-12-11 予定をドラッグして別の日へ動かす（グループ週表示・週・月） ====
    * だれの予定でも動かせる（編集の決まりと同じ。中身が伏せられた非公開の予定だけは不可）。時刻・参加者・施設はそのままで日付だけ変える。
    * 施設が重なる日に落とした時はサーバーが409を返すので、元のままにして理由を出す。
@@ -5663,7 +5754,7 @@
     peShowFacilityError(null);
     renderFacilityPicker(readOnly);
     /* 最新の施設一覧を取り直してから描き直す（他の人が追加した直後でも出るように） */
-    loadFacilities().then(function () { renderFacilityPicker(peModalReadOnly); });
+    loadFacilities().then(function () { renderFacilityPicker(peModalReadOnly); if (peSelectedFacilityIds.length) peCheckFacilityLive(); });
   }
   function renderFacilityPicker(readOnly) {
     var box = document.getElementById('pe-facility-picker');
@@ -5687,7 +5778,66 @@
     if (i === -1) peSelectedFacilityIds.push(id); else peSelectedFacilityIds.splice(i, 1);
     peShowFacilityError(null);
     renderFacilityPicker(false);
+    peCheckFacilityLive();
   }
+
+  /* 2026-12-11 サイボウズと同じく、施設と日時を選んだ時点で「重なっています」を出す（保存を押す前に気づける）。
+   * 最終の判定はサーバー（保存時に409）。ここは知らせるだけ。 */
+  var peLiveSeq = 0, peLiveTimer = null;
+  function peMinuteRange(allDay, st, en) {
+    function m(t) { var x = /^(\d{1,2}):(\d{2})/.exec(String(t || '')); return x ? parseInt(x[1], 10) * 60 + parseInt(x[2], 10) : null; }
+    var s0 = allDay ? null : m(st);
+    if (s0 === null) return [0, 1440];
+    var e0 = m(en);
+    if (e0 === null || e0 <= s0) e0 = Math.min(1440, s0 + 60);
+    return [s0, e0];
+  }
+  function peCheckFacilityLive() {
+    if (peLiveTimer) clearTimeout(peLiveTimer);
+    peLiveTimer = setTimeout(peCheckFacilityLiveNow, 250);
+  }
+  function peCheckFacilityLiveNow() {
+    if (peModalReadOnly) return;
+    var fids = (peSelectedFacilityIds || []).filter(function (fid) { return !!facilityById(fid); });
+    var dateEl = document.getElementById('pe-date');
+    var date = dateEl ? dateEl.value : '';
+    var warnEl = document.getElementById('pe-facility-error');
+    if (!fids.length || !date) { if (warnEl && warnEl.dataset.live === '1') { peShowFacilityError(null); warnEl.dataset.live = ''; } return; }
+    var allDay = document.getElementById('pe-allday').checked;
+    var st = allDay ? null : peGetTimeFromSelects('pe-start-hour', 'pe-start-min');
+    var en = allDay ? null : peGetTimeFromSelects('pe-end-hour', 'pe-end-min');
+    var mine = peMinuteRange(allDay, st, en);
+    var seq = ++peLiveSeq;
+    fetch('/api/portal-events?from=' + encodeURIComponent(date) + '&to=' + encodeURIComponent(date) + '&facilities=1')
+      .then(function (r) { return r.ok ? r.json() : []; })
+      .then(function (rows) {
+        if (seq !== peLiveSeq) return; // 新しい確認が走っている
+        var conflicts = [];
+        (rows || []).forEach(function (ev) {
+          if (ev.id === peModalEventId || ev.eventDate !== date) return;
+          var shared = (ev.facilityIds || []).filter(function (f) { return fids.indexOf(f) !== -1; });
+          if (!shared.length) return;
+          var r2 = peMinuteRange(ev.allDay, ev.startTime, ev.endTime);
+          if (!(mine[0] < r2[1] && r2[0] < mine[1])) return;
+          shared.forEach(function (fid) {
+            var f = facilityById(fid);
+            conflicts.push({ facilityName: f ? f.name : '施設', eventDate: ev.eventDate, allDay: !!(ev.allDay || !ev.startTime),
+              startTime: ev.startTime, endTime: ev.endTime, creatorName: ev.creatorName, title: ev.isRedacted ? '予定あり' : ev.title });
+          });
+        });
+        if (conflicts.length) {
+          peShowFacilityError('<strong>' + esc('重なっています') + '</strong><br>' + facilityConflictMessage(conflicts, date).replace(esc('時間か施設を変えてから保存してください。'), esc('時間か施設を変えてください。「空き時間を確認」で空いている時間を選べます。')));
+          if (warnEl) warnEl.dataset.live = '1';
+        } else if (warnEl && warnEl.dataset.live === '1') {
+          peShowFacilityError(null); warnEl.dataset.live = '';
+        }
+      }).catch(function () { /* 確かめられない時は何も出さない（保存時にサーバーが止める） */ });
+  }
+  /* 日付・時刻・終日を変えた時も確かめ直す */
+  document.addEventListener('change', function (e) {
+    var id = e.target && e.target.id;
+    if (id === 'pe-date' || id === 'pe-allday' || id === 'pe-start-hour' || id === 'pe-start-min' || id === 'pe-end-hour' || id === 'pe-end-min') peCheckFacilityLive();
+  });
   function peShowFacilityError(msg) {
     var el = document.getElementById('pe-facility-error');
     if (!el) return;
@@ -8435,8 +8585,8 @@
   }
 
   function workflowFormatDate(iso) {
-    if (!iso) return '---';
-    return String(iso).slice(0, 10);
+    if (!iso) return '';
+    return formatDate(String(iso).slice(0, 10));
   }
 
   function renderWorkflowBanner(kind) {
@@ -8468,7 +8618,6 @@
 
   function renderWorkflowLists() {
     var mineBody = document.getElementById('wf-mine-table-body');
-    var mineEmpty = document.getElementById('wf-mine-empty-note');
     if (mineBody) {
       var mine = workflowMyRequests().filter(workflowMatchesKeyword)
         .filter(function (r) { return !workflowIsHiddenForMe(r, 'sender'); })
@@ -8476,30 +8625,29 @@
       mineBody.innerHTML = mine.map(function (r) {
         var mineActionHtml = '';
         if (r.status === '審査中') {
-          mineActionHtml = '<button class="btn-text" type="button" style="color:var(--sun); padding:4px 8px; font-size:11.5px;" data-action="wf-withdraw" data-id="' + esc(r.id) + '">取下げる</button>';
+          mineActionHtml = '<button class="btn-text row-btn is-danger" type="button" data-action="wf-withdraw" data-id="' + esc(r.id) + '">取下げる</button>';
         } else if (r.status === '差し戻し') {
-          mineActionHtml = '<button class="btn-secondary" type="button" style="padding:4px 10px; font-size:11.5px;" data-action="open-wf-resubmit" data-id="' + esc(r.id) + '">再申請する</button>';
+          mineActionHtml = '<button class="btn-secondary row-btn" type="button" data-action="open-wf-resubmit" data-id="' + esc(r.id) + '">再申請する</button>';
         }
         /* 過去の自身の申請は、どの状態でも「再利用する」ボタンから再利用できる
          * （経路選択の画面を再度挟んだうえで、新しい申請として送信する）。 */
-        mineActionHtml += ' <button class="btn-text" type="button" style="padding:4px 8px; font-size:11.5px;" data-action="wf-reuse-apply" data-id="' + esc(r.id) + '">再利用する</button>';
+        mineActionHtml += '<button class="btn-text row-btn" type="button" data-action="wf-reuse-apply" data-id="' + esc(r.id) + '">再利用する</button>';
         /* 削除＝あくまで送信一覧の表示からだけ除外する（申請自体は残る）。 */
-        mineActionHtml += ' <button class="btn-text" type="button" style="padding:4px 8px; font-size:11.5px; color:var(--text-faint);" data-action="wf-hide-sender" data-id="' + esc(r.id) + '">削除する</button>';
+        mineActionHtml += '<button class="btn-text row-btn is-quiet" type="button" data-action="wf-hide-sender" data-id="' + esc(r.id) + '">削除する</button>';
         return '<tr>' +
-          '<td>' + esc(r.requestNo) + '</td>' +
-          '<td>' + esc(r.workflowType) + '</td>' +
-          '<td>' + workflowTitleCellHtml(r) + '</td>' +
-          '<td>' + esc(workflowFormatDate(r.createdAt)) + '</td>' +
-          '<td><span class="status-badge ' + workflowStatusBadgeClass(r) + '">' + esc(workflowStatusLabel(r)) + '</span></td>' +
-          '<td>' + esc(workflowCurrentHandlerLabel(r)) + '</td>' +
-          '<td>' + mineActionHtml + '</td>' +
+          tText('申請NO', r.requestNo) +
+          tText('種別', r.workflowType) +
+          tCell('標題', workflowTitleCellHtml(r), 'c-main') +
+          tCell('申請日', esc(workflowFormatDate(r.createdAt)), 'date') +
+          tBadge('状況', workflowStatusLabel(r), workflowStatusBadgeClass(r)) +
+          tText('現在の処理者', workflowCurrentHandlerLabel(r)) +
+          tCell('', '<div class="row-actions">' + mineActionHtml + '</div>', 'c-act') +
           '</tr>';
       }).join('');
-      if (mineEmpty) mineEmpty.style.display = mine.length ? 'none' : 'block';
+      renderEmptyRow(mineBody);
     }
 
     var approveBody = document.getElementById('wf-approve-table-body');
-    var approveEmpty = document.getElementById('wf-approve-empty-note');
     if (approveBody) {
       /* 承認待ち一覧：自分が今まさに対応すべき申請のみを表示する。承認・却下・
        * 差し戻しのいずれかを行った時点で対象から外れ、以後は受信一覧（対応済みも
@@ -8509,47 +8657,45 @@
         var myStep = currentUser ? workflowPendingStepForUser(r, currentUser._id) : null;
         var actionHtml = '';
         if (myStep === 'confirm') {
-          actionHtml = '<button class="btn-primary" type="button" style="padding:5px 12px; font-size:12px;" data-action="wf-confirm" data-id="' + esc(r.id) + '">確認しました</button>';
+          actionHtml = '<button class="btn-primary row-btn" type="button" data-action="wf-confirm" data-id="' + esc(r.id) + '">確認しました</button>';
         } else if (myStep) {
           actionHtml =
-            '<button class="btn-primary" type="button" style="padding:5px 12px; font-size:12px;" data-action="wf-approve" data-id="' + esc(r.id) + '" data-step="' + esc(myStep) + '">承認する</button> ' +
-            '<button class="btn-secondary" type="button" style="padding:5px 12px; font-size:12px;" data-action="wf-return" data-id="' + esc(r.id) + '" data-step="' + esc(myStep) + '">差し戻す</button> ' +
-            '<button class="btn-secondary" type="button" style="padding:5px 12px; font-size:12px;" data-action="wf-reject" data-id="' + esc(r.id) + '" data-step="' + esc(myStep) + '">却下する</button>';
+            '<button class="btn-primary row-btn" type="button" data-action="wf-approve" data-id="' + esc(r.id) + '" data-step="' + esc(myStep) + '">承認する</button>' +
+            '<button class="btn-secondary row-btn" type="button" data-action="wf-return" data-id="' + esc(r.id) + '" data-step="' + esc(myStep) + '">差し戻す</button>' +
+            '<button class="btn-secondary row-btn" type="button" data-action="wf-reject" data-id="' + esc(r.id) + '" data-step="' + esc(myStep) + '">却下する</button>';
         }
         return '<tr>' +
-          '<td>' + esc(r.requestNo) + '</td>' +
-          '<td>' + esc(r.workflowType) + '</td>' +
-          '<td>' + workflowTitleCellHtml(r) + '</td>' +
-          '<td>' + esc(r.applicantName) + '</td>' +
-          '<td>' + esc(workflowFormatDate(r.createdAt)) + '</td>' +
-          '<td><span class="status-badge ' + workflowStatusBadgeClass(r) + '">' + esc(workflowStatusLabel(r)) + '</span></td>' +
-          '<td>' + actionHtml + '</td>' +
+          tText('申請NO', r.requestNo) +
+          tText('種別', r.workflowType) +
+          tCell('標題', workflowTitleCellHtml(r), 'c-main') +
+          tText('申請者', r.applicantName) +
+          tCell('申請日', esc(workflowFormatDate(r.createdAt)), 'date') +
+          tBadge('状況', workflowStatusLabel(r), workflowStatusBadgeClass(r)) +
+          tCell('', actionHtml ? '<div class="row-actions">' + actionHtml + '</div>' : '', 'c-act') +
           '</tr>';
       }).join('');
-      if (approveEmpty) approveEmpty.style.display = involved.length ? 'none' : 'block';
+      renderEmptyRow(approveBody);
     }
 
     var draftsBody = document.getElementById('wf-drafts-table-body');
-    var draftsEmpty = document.getElementById('wf-drafts-empty-note');
     if (draftsBody) {
       var drafts = workflowDrafts.filter(workflowDraftMatchesKeyword)
         .sort(function (a, b) { return (b.updatedAt || '').localeCompare(a.updatedAt || ''); });
       draftsBody.innerHTML = drafts.map(function (d) {
         return '<tr>' +
-          '<td>' + esc(d.workflowScope + '　' + d.workflowName) + '</td>' +
-          '<td>' + esc(d.title || '（標題なし）') + '</td>' +
-          '<td>' + esc(workflowFormatDate(d.updatedAt)) + '</td>' +
-          '<td>' +
-            '<button class="btn-text" type="button" style="padding:4px 8px; font-size:11.5px;" data-action="wf-draft-open" data-id="' + esc(d.id) + '">編集する</button> ' +
-            '<button class="btn-text" type="button" style="padding:4px 8px; font-size:11.5px; color:var(--sun);" data-action="wf-draft-delete" data-id="' + esc(d.id) + '">削除する</button>' +
-          '</td>' +
+          tText('種別', d.workflowScope + '　' + d.workflowName) +
+          tCell('標題', '<span class="draft-title">' + esc(d.title || '（標題なし）') + '</span>', 'c-main') +
+          tCell('更新日', esc(workflowFormatDate(d.updatedAt)), 'date') +
+          tCell('', '<div class="row-actions">' +
+            '<button class="btn-text row-btn" type="button" data-action="wf-draft-open" data-id="' + esc(d.id) + '">編集する</button>' +
+            '<button class="btn-text row-btn is-danger" type="button" data-action="wf-draft-delete" data-id="' + esc(d.id) + '">削除する</button>' +
+          '</div>', 'c-act') +
           '</tr>';
       }).join('');
-      if (draftsEmpty) draftsEmpty.style.display = drafts.length ? 'none' : 'block';
+      renderEmptyRow(draftsBody);
     }
 
     var allBody = document.getElementById('wf-all-table-body');
-    var allEmpty = document.getElementById('wf-all-empty-note');
     if (allBody) {
       /* 受信一覧：自分が承認者（承認者1・承認者2・最終承認者のいずれか）として
        * 設定されている申請を、対応済み・差し戻し・却下等の状態も含めてすべて
@@ -8561,19 +8707,19 @@
       allBody.innerHTML = allList.map(function (r) {
         /* 削除＝あくまで受信一覧の表示からだけ除外する（申請自体は残り、
          * 他の関係者の画面には影響しない）。 */
-        var allActionHtml = '<button class="btn-text" type="button" style="padding:4px 8px; font-size:11.5px; color:var(--text-faint);" data-action="wf-hide-receiver" data-id="' + esc(r.id) + '">削除する</button>';
+        var allActionHtml = '<button class="btn-text row-btn is-quiet" type="button" data-action="wf-hide-receiver" data-id="' + esc(r.id) + '">削除する</button>';
         return '<tr>' +
-          '<td>' + esc(r.requestNo) + '</td>' +
-          '<td>' + esc(r.workflowType) + '</td>' +
-          '<td>' + workflowTitleCellHtml(r) + '</td>' +
-          '<td>' + esc(r.applicantName) + '</td>' +
-          '<td>' + esc(workflowFormatDate(r.createdAt)) + '</td>' +
-          '<td><span class="status-badge ' + workflowStatusBadgeClass(r) + '">' + esc(workflowStatusLabel(r)) + '</span></td>' +
-          '<td>' + esc(workflowCurrentHandlerLabel(r)) + '</td>' +
-          '<td>' + allActionHtml + '</td>' +
+          tText('申請NO', r.requestNo) +
+          tText('種別', r.workflowType) +
+          tCell('標題', workflowTitleCellHtml(r), 'c-main') +
+          tText('申請者', r.applicantName) +
+          tCell('申請日', esc(workflowFormatDate(r.createdAt)), 'date') +
+          tBadge('状況', workflowStatusLabel(r), workflowStatusBadgeClass(r)) +
+          tText('現在の処理者', workflowCurrentHandlerLabel(r)) +
+          tCell('', '<div class="row-actions">' + allActionHtml + '</div>', 'c-act') +
           '</tr>';
       }).join('');
-      if (allEmpty) allEmpty.style.display = allList.length ? 'none' : 'block';
+      renderEmptyRow(allBody);
     }
   }
 
@@ -9255,6 +9401,7 @@
     }).then(function (u) {
       u._id = u.id;
       currentUser = u;
+      document.body.classList.toggle('is-admin', !!(u && u.role === '管理者'));
       updateUserChip();
       computeCanEditProperties();
       updatePropertiesPermissionUI();
@@ -9715,12 +9862,75 @@
     if (isNaN(n)) return '-';
     return n.toLocaleString('ja-JP') + ' 円';
   }
+  /* 2026-12-11 日付は全部「2026/12/04」（ゼロ埋め）で出す。桁が動かないので縦にそろう。 */
   function formatDate(v) {
     if (!v) return '-';
-    var parts = String(v).split('-');
-    if (parts.length !== 3) return v;
-    return parts[0] + '年' + parseInt(parts[1], 10) + '月' + parseInt(parts[2], 10) + '日';
+    var m = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:$|[T\s])/.exec(String(v));
+    if (!m) return v;
+    return m[1] + '/' + ('0' + m[2]).slice(-2) + '/' + ('0' + m[3]).slice(-2);
   }
+
+  /* ---- 一覧表の欄づくり（全部の表で同じ部品を使う） ----
+   * 空の欄は何も書かない（「-」「---」は出さない。状態が空なら札も出さない）。
+   * data-label はスマホのカードで項目名として出す。cls は列の型（num / date / memo / c-main / c-status / c-act / sp-hide）。 */
+  function cellBlank(v) {
+    if (v === null || v === undefined) return '';
+    var t = String(v).trim();
+    return (t === '' || t === '-' || t === '---') ? '' : t;
+  }
+  function tCell(label, html, cls) {
+    return '<td' + (cls ? ' class="' + cls + '"' : '') + ' data-label="' + esc(label) + '">' + (html || '') + '</td>';
+  }
+  function tText(label, v, cls) { return tCell(label, esc(cellBlank(v)), cls); }
+  function tDate(label, v, cls) { return tCell(label, v ? esc(formatDate(v)) : '', 'date' + (cls ? ' ' + cls : '')); }
+  function tBadge(label, v, badgeCls) {
+    var t = cellBlank(v);
+    return tCell(label, t ? '<span class="status-badge ' + (badgeCls || '') + '">' + esc(t) + '</span>' : '', 'c-status');
+  }
+  function tMemo(label, v, cls) {
+    var t = cellBlank(v);
+    return tCell(label, t ? '<span class="memo-text" title="' + esc(t) + '">' + esc(t) + '</span>' : '', 'memo' + (cls ? ' ' + cls : ''));
+  }
+  function tMain(label, action, id, name) {
+    return tCell(label, '<button class="prop-name-btn" type="button" data-action="' + action + '" data-id="' + esc(id) + '">' + esc(name) + '</button>', 'c-main');
+  }
+  /* 空の時は、表の中に1行だけ出す（言葉は tbody の data-empty） */
+  function renderEmptyRow(body) {
+    if (!body || body.rows.length) return;
+    var table = body.closest('table');
+    var n = table ? table.querySelectorAll('thead th').length : 1;
+    var tr = document.createElement('tr');
+    tr.className = 'is-empty-row';
+    var td = document.createElement('td');
+    td.colSpan = n || 1;
+    td.textContent = body.dataset.empty || '表示するデータはありません。';
+    tr.appendChild(td);
+    body.appendChild(tr);
+  }
+  /* 横に続きがある時の合図（枠の右端の影）と、物件名の列が左に張り付いた時の影 */
+  function updateTableEdges(wrap) {
+    var more = wrap.scrollWidth - wrap.clientWidth - wrap.scrollLeft > 1;
+    wrap.classList.toggle('has-more-right', more);
+    var main = wrap.querySelector('thead th.c-main');
+    wrap.classList.toggle('is-stuck-left', !!main && wrap.scrollLeft > 0 && main.offsetLeft <= wrap.scrollLeft + 1);
+  }
+  function setupTableEdges() {
+    var wraps = Array.prototype.slice.call(document.querySelectorAll('.props-table-wrap'));
+    wraps.forEach(function (wrap) {
+      var tick = function () { updateTableEdges(wrap); };
+      wrap.addEventListener('scroll', tick, { passive: true });
+      if (window.ResizeObserver) {
+        var ro = new ResizeObserver(tick);
+        ro.observe(wrap);
+        var table = wrap.querySelector('table');
+        if (table) ro.observe(table);
+      }
+      tick();
+    });
+    window.addEventListener('resize', function () { wraps.forEach(updateTableEdges); });
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', setupTableEdges);
+  else setupTableEdges();
   /* 販売価格 is entered in 万円 with live comma grouping (e.g. "2,800"),
      stored internally as the full 円 amount so formatPrice()/existing data
      keep working unchanged. */
@@ -9762,7 +9972,6 @@
 
   function renderPropertiesTable() {
     var body = document.getElementById('prop-table-body');
-    var emptyNote = document.getElementById('prop-empty-note');
     if (!body) return;
     var rows = propertiesData.slice();
     if (propertyStatusFilter) rows = rows.filter(function (r) { return r.status === propertyStatusFilter; });
@@ -9771,18 +9980,18 @@
     rows.forEach(function (r) {
       var tr = document.createElement('tr');
       tr.innerHTML =
-        '<td><span class="status-badge ' + statusBadgeClass(r.status) + '">' + esc(r.status || '---') + '</span></td>' +
-        '<td>' + esc(formatDate(r.endSettlementDate)) + '</td>' +
-        '<td>' + esc(r.bank || '-') + '</td>' +
-        '<td><button class="prop-name-btn" type="button" data-action="open-property" data-id="' + esc(r._id) + '">' + esc(r.propertyName || '（未入力）') + '</button></td>' +
-        '<td>' + esc(r.customerName || '-') + '</td>' +
-        '<td>' + esc(r.sourceSite || '-') + '</td>' +
-        '<td>' + esc(formatDate(r.sourceSiteDate)) + '</td>' +
-        '<td>' + esc(formatPrice(r.price)) + '</td>' +
-        '<td>' + esc(formatDate(r.saleStartDate)) + '</td>';
+        tBadge('ステータス', r.status, statusBadgeClass(r.status)) +
+        tDate('エンド決済予定日', r.endSettlementDate) +
+        tText('金融機関', r.bank) +
+        tMain('物件名', 'open-property', r._id, r.propertyName || '（未入力）') +
+        tText('顧客名', r.customerName) +
+        tText('仕入サイト', r.sourceSite, 'sp-hide') +
+        tDate('仕入サイト登録日', r.sourceSiteDate, 'sp-hide') +
+        tText('販売価格（円）', (r.price || r.price === 0) && !isNaN(Number(r.price)) ? Number(r.price).toLocaleString('ja-JP') : '', 'num') +
+        tDate('販売開始予定日', r.saleStartDate);
       body.appendChild(tr);
     });
-    emptyNote.style.display = rows.length ? 'none' : 'block';
+    renderEmptyRow(body);
   }
 
   function findProperty(id) {
@@ -10006,6 +10215,7 @@
           var merged = Object.assign({}, currentUser);
           Object.keys(fresh).forEach(function (k) { if (fresh[k] !== undefined) merged[k] = fresh[k]; });
           currentUser = merged;
+          document.body.classList.toggle('is-admin', !!(merged && merged.role === '管理者'));
         }
         updateUserChip();
         renderLinksGrid();
@@ -10276,7 +10486,6 @@
 
   function renderProgressTable() {
     var body = document.getElementById('progress-table-body');
-    var emptyNote = document.getElementById('progress-empty-note');
     if (!body) return;
     var kw = progressSearch.keyword.trim().toLowerCase();
     var assigneeKw = progressSearch.assignee.trim().toLowerCase();
@@ -10304,15 +10513,15 @@
       var prop = progressLinkedProperty(r);
       var tr = document.createElement('tr');
       tr.innerHTML =
-        '<td>' + esc(formatDate(r.settlementDate)) + '</td>' +
-        '<td>' + esc((prop && prop.customerName) || '-') + '</td>' +
-        '<td>' + esc((prop && prop.assignee) || '-') + '</td>' +
-        '<td><button class="prop-name-btn" type="button" data-action="open-progress" data-id="' + esc(r._id) + '">' + esc((prop && prop.propertyName) || '（物件未設定）') + '</button></td>' +
-        '<td>' + esc((prop && prop.bank) || '-') + '</td>' +
-        '<td>' + esc(r.site || '-') + '</td>';
+        tDate('決済日', r.settlementDate) +
+        tText('お客様名', prop && prop.customerName) +
+        tText('担当者', prop && prop.assignee) +
+        tMain('物件名', 'open-progress', r._id, (prop && prop.propertyName) || '（物件未設定）') +
+        tText('金融機関', prop && prop.bank) +
+        tText('サイト', r.site);
       body.appendChild(tr);
     });
-    emptyNote.style.display = rows.length ? 'none' : 'block';
+    renderEmptyRow(body);
   }
 
   function openProgressDetail(id) {
@@ -10612,7 +10821,6 @@
 
   function renderProperties2Table() {
     var body = document.getElementById('p2-table-body');
-    var emptyNote = document.getElementById('p2-empty-note');
     if (!body) return;
     var rows = properties2Data.slice();
     if (property2StatusFilter) rows = rows.filter(function (r) { return r.status === property2StatusFilter; });
@@ -10621,25 +10829,24 @@
     rows.forEach(function (r) {
       var tr = document.createElement('tr');
       tr.innerHTML =
-        '<td>' + esc(r.propertyNo || '-') + '</td>' +
-        '<td><span class="status-badge ' + property2StatusBadgeClass(r.status) + '">' + esc(r.status || '---') + '</span></td>' +
-        '<td><button class="prop-name-btn" type="button" data-action="open-property2" data-id="' + esc(r._id) + '">' + esc(r.propertyName || '（未入力）') + '</button></td>' +
-        '<td>' + esc(r.address || '-') + '</td>' +
-        '<td>' + esc(r.purchasePrice || '-') + '</td>' +
-        '<td>' + esc(formatDate(r.saleStartDate)) + '</td>';
+        tText('物件No.', r.propertyNo) +
+        tBadge('ステータス', r.status, property2StatusBadgeClass(r.status)) +
+        tMain('物件名', 'open-property2', r._id, r.propertyName || '（未入力）') +
+        tText('住所', r.address) +
+        tText('仕入価格（円）', r.purchasePrice, 'num') +
+        tDate('販売開始日', r.saleStartDate);
       body.appendChild(tr);
     });
-    emptyNote.style.display = rows.length ? 'none' : 'block';
+    renderEmptyRow(body);
   }
 
   function myosokuLinkCell(assetId) {
-    if (!assetId) return '未登録';
-    return '<a href="/files/' + esc(assetId) + '" target="_blank" rel="noopener" class="prop-name-btn">PDFを開く</a>';
+    if (!assetId) return '';
+    return '<a href="/files/' + esc(assetId) + '" target="_blank" rel="noopener">PDFを開く</a>';
   }
 
   function renderSaleListTable() {
     var body = document.getElementById('sale-table-body');
-    var emptyNote = document.getElementById('sale-empty-note');
     if (!body) return;
     var rows = properties2Data.filter(function (r) { return r.status === '販売中'; });
     /* 仕入サイトの日付が若い順（古い日付が先）に並べる。未入力は末尾。 */
@@ -10656,26 +10863,26 @@
       var nameRoom = (r.propertyName || '（未入力）') + (r.roomNumber ? '　' + r.roomNumber : '');
       var tr = document.createElement('tr');
       tr.innerHTML =
-        '<td><span class="status-badge ' + property2StatusBadgeClass(r.status) + '">' + esc(r.status || '---') + '</span></td>' +
-        '<td>' + esc(formatDate(r.endSettlementDate)) + '</td>' +
-        '<td>' + esc(r.bank || '-') + '</td>' +
-        '<td><button class="prop-name-btn" type="button" data-action="open-property2" data-id="' + esc(r._id) + '">' + esc(nameRoom) + '</button></td>' +
-        '<td>' + esc(formatDate(r.purchaseSite)) + '</td>' +
-        '<td>' + esc(r.cancellationDate || '-') + '</td>' +
-        '<td>' + esc(r.customerName || '-') + '</td>' +
-        '<td>' + esc(r.assignee || '-') + '</td>' +
-        '<td>' + esc(r.salesActivity || '-') + '</td>' +
-        '<td>' + esc(r.management || '-') + '</td>' +
-        '<td>' + esc(r.sbjStatus || '-') + '</td>' +
-        '<td>' + myosokuLinkCell(r.sbjMyosokuAssetId) + '</td>' +
-        '<td>' + esc(r.aeonStatus || '-') + '</td>' +
-        '<td>' + myosokuLinkCell(r.aeonMyosokuAssetId) + '</td>' +
-        '<td>' + esc(r.registrationStatus || '-') + '</td>' +
-        '<td>' + esc(r.notes || '-') + '</td>' +
-        '<td><button class="btn-secondary" type="button" data-action="convert-to-deal" data-id="' + esc(r._id) + '">案件化</button></td>';
+        tBadge('ステータス', r.status, property2StatusBadgeClass(r.status)) +
+        tDate('エンド決済予定日', r.endSettlementDate) +
+        tText('金融機関', r.bank) +
+        tMain('物件名／号室', 'open-property2', r._id, nameRoom) +
+        tDate('仕入サイト', r.purchaseSite, 'sp-hide') +
+        tMemo('抹消期日', r.cancellationDate, 'sp-hide') +
+        tText('顧客名', r.customerName) +
+        tText('営業担当', r.assignee) +
+        tText('営業幅', r.salesActivity, 'num') +
+        tText('管理方法', r.management, 'sp-hide') +
+        tText('SBJ価格（万円）', r.sbjStatus, 'num') +
+        tCell('SBJマイソク', myosokuLinkCell(r.sbjMyosokuAssetId)) +
+        tText('イオン価格', r.aeonStatus, 'num') +
+        tCell('イオンマイソク', myosokuLinkCell(r.aeonMyosokuAssetId)) +
+        tText('登記状況', r.registrationStatus, 'sp-hide') +
+        tMemo('備考', r.notes) +
+        tCell('', '<div class="row-actions"><button class="btn-secondary row-btn" type="button" data-action="convert-to-deal" data-id="' + esc(r._id) + '">案件化</button></div>', 'c-act c-act-sticky');
       body.appendChild(tr);
     });
-    emptyNote.style.display = rows.length ? 'none' : 'block';
+    renderEmptyRow(body);
   }
 
   function openProperty2Detail(id) {
@@ -10984,7 +11191,6 @@
 
   function renderDealsTable() {
     var body = document.getElementById('deal-table-body');
-    var emptyNote = document.getElementById('deal-empty-note');
     if (!body) return;
     var kw = dealSearch.keyword.trim().toLowerCase();
     var assigneeKw = dealSearch.assignee.trim().toLowerCase();
@@ -11018,15 +11224,15 @@
       var settlementDate = d.sbjSettlementDate || d.aeonSettlementDate || '';
       var tr = document.createElement('tr');
       tr.innerHTML =
-        '<td>' + esc(formatDate(settlementDate)) + '</td>' +
-        '<td>' + esc(d.dealCustomerName || '-') + '</td>' +
-        '<td>' + esc(d.dealAssignee || '-') + '</td>' +
-        '<td><button class="prop-name-btn" type="button" data-action="open-deal" data-id="' + esc(d._id) + '">' + esc((prop && prop.propertyName) || '（物件未設定）') + '</button></td>' +
-        '<td>' + esc(d.dealBank || '-') + '</td>' +
-        '<td>' + esc(d.dealSourceSite || '-') + '</td>';
+        tDate('決済日', settlementDate) +
+        tText('お客様名', d.dealCustomerName) +
+        tText('担当者', d.dealAssignee) +
+        tMain('物件名', 'open-deal', d._id, (prop && prop.propertyName) || '（物件未設定）') +
+        tText('金融機関', d.dealBank) +
+        tText('サイト', d.dealSourceSite);
       body.appendChild(tr);
     });
-    emptyNote.style.display = rows.length ? 'none' : 'block';
+    renderEmptyRow(body);
   }
 
   function openDealDetail(id) {
@@ -11453,7 +11659,6 @@
 
   function renderPtTable() {
     var body = document.getElementById('pt-table-body');
-    var emptyNote = document.getElementById('pt-empty-note');
     if (!body) return;
     var kw = ptSearch.keyword.trim().toLowerCase();
     var assigneeKw = ptSearch.assignee.trim().toLowerCase();
@@ -11480,17 +11685,17 @@
     rows.forEach(function (d) {
       var tr = document.createElement('tr');
       tr.innerHTML =
-        '<td>' + esc(d.purchaseNo || '-') + '</td>' +
-        '<td><button class="prop-name-btn" type="button" data-action="open-progress-table" data-id="' + esc(d._id) + '">' + esc(d.propertyName || '（物件未入力）') + '</button></td>' +
-        '<td>' + esc(d.roomNumber || '-') + '</td>' +
-        '<td>' + esc(d.contractorName || '-') + '</td>' +
-        '<td>' + esc(d.assignee || '-') + '</td>' +
-        '<td>' + esc(d.bankName || '-') + '</td>' +
-        '<td>' + esc(d.progressStatus || '-') + '</td>' +
-        '<td>' + esc(formatDate(d.settlementDate)) + '</td>';
+        tText('仕入No', d.purchaseNo) +
+        tMain('物件名', 'open-progress-table', d._id, d.propertyName || '（物件未入力）') +
+        tText('号室', d.roomNumber) +
+        tText('契約者', d.contractorName) +
+        tText('担当者', d.assignee) +
+        tText('金融機関', d.bankName) +
+        tBadge('進捗ステータス', d.progressStatus, ptStatusBadgeClass(d.progressStatus)) +
+        tDate('決済日', d.settlementDate);
       body.appendChild(tr);
     });
-    emptyNote.style.display = rows.length ? 'none' : 'block';
+    renderEmptyRow(body);
   }
 
   function openPtDetail(id) {
@@ -11652,14 +11857,8 @@
     });
   }
 
-  function vacancyTruncate(s, n) {
-    if (!s) return '-';
-    return s.length > n ? s.slice(0, n) + '…' : s;
-  }
-
   function renderVacancyTable() {
     var body = document.getElementById('vac-table-body');
-    var emptyNote = document.getElementById('vac-empty-note');
     if (!body) return;
     var kw = vacancySearchKeyword.trim().toLowerCase();
     var rows = vacancyData.filter(function (v) {
@@ -11671,18 +11870,18 @@
     rows.forEach(function (v) {
       var tr = document.createElement('tr');
       tr.innerHTML =
-        '<td><button class="prop-name-btn" type="button" data-action="open-vacancy" data-id="' + esc(v._id) + '">' + esc(v.propertyName || '（物件名未入力）') + '</button></td>' +
-        '<td>' + esc(v.applicationStatus || '-') + '</td>' +
-        '<td>' + esc(formatDate(v.moveOutDate)) + '</td>' +
-        '<td>' + esc(formatDate(v.moveInAvailableDate)) + '</td>' +
-        '<td>' + (v.floorPlanAssetId ? '<a href="/files/' + esc(v.floorPlanAssetId) + '" target="_blank" rel="noopener">PDFを開く</a>' : '-') + '</td>' +
-        '<td>' + esc(v.keyBoxLocation || '-') + '</td>' +
-        '<td>' + esc(v.keyBoxNumber || '-') + '</td>' +
-        '<td>' + esc(vacancyTruncate(v.campaignInfo, 24)) + '</td>' +
-        '<td>' + esc(vacancyTruncate(v.notes, 24)) + '</td>';
+        tMain('物件名', 'open-vacancy', v._id, v.propertyName || '（物件名未入力）') +
+        tBadge('申込状況', v.applicationStatus, '') +
+        tDate('退去日', v.moveOutDate) +
+        tDate('入居可能日', v.moveInAvailableDate) +
+        tCell('募集図面', v.floorPlanAssetId ? '<a href="/files/' + esc(v.floorPlanAssetId) + '" target="_blank" rel="noopener">PDFを開く</a>' : '') +
+        tMemo('キーボックス場所', v.keyBoxLocation) +
+        tMemo('キーボックスNo.', v.keyBoxNumber) +
+        tMemo('キャンペーン情報', v.campaignInfo) +
+        tMemo('備考', v.notes);
       body.appendChild(tr);
     });
-    emptyNote.style.display = rows.length ? 'none' : 'block';
+    renderEmptyRow(body);
   }
 
   function openVacancyDetail(id) {
@@ -11959,7 +12158,6 @@
 
   function renderCustomersTable() {
     var body = document.getElementById('cust-table-body');
-    var emptyNote = document.getElementById('cust-empty-note');
     if (!body) return;
     var kw = (custSearchKeyword || '').trim().toLowerCase();
     var rows = customersData.filter(function (c) {
@@ -11972,15 +12170,15 @@
     rows.forEach(function (c) {
       var tr = document.createElement('tr');
       tr.innerHTML =
-        '<td>' + esc(c.customerNo || '-') + '</td>' +
-        '<td><button class="prop-name-btn" type="button" data-action="open-customer" data-id="' + esc(c._id) + '">' + esc(c.name || '（未入力）') + '</button></td>' +
-        '<td>' + esc(c.kana || '-') + '</td>' +
-        '<td>' + esc(c.assignee || '-') + '</td>' +
-        '<td>' + esc(c.phone || '-') + '</td>' +
-        '<td>' + esc(c.email || '-') + '</td>';
+        tText('顧客No.', c.customerNo) +
+        tMain('氏名', 'open-customer', c._id, c.name || '（未入力）') +
+        tText('カナ', c.kana) +
+        tText('営業担当', c.assignee) +
+        tText('電話番号', c.phone, 'num') +
+        tText('メールアドレス', c.email);
       body.appendChild(tr);
     });
-    emptyNote.style.display = rows.length ? 'none' : 'block';
+    renderEmptyRow(body);
   }
 
   function renderLoanCardsReadonly(containerId, emptyNoteId, loans, fieldDefs) {
@@ -14415,6 +14613,7 @@
     else if (action === 'open-property') { openPropertyDetail(el.dataset.id); }
     else if (action === 'new-property') { openPropertyForm(null); }
     else if (action === 'edit-property') { openPropertyForm(el.dataset.id); }
+    else if (action === 'admin-delete-record') { adminDeleteRecord(el.dataset.kind, el); }
     else if (action === 'save-property') { savePropertyForm(); }
     else if (action === 'cancel-property-form') { cancelPropertyForm(); }
     else if (action === 'site-logout') { doSiteLogout(); }
