@@ -805,6 +805,25 @@
   @media (max-width: 480px) {
     .poll-seg button { width: 46px; }
   }
+  .wf-route-table { width:100%; border-collapse:collapse; font-size:12.5px; }
+  .wf-route-table th, .wf-route-table td { border:1px solid var(--border, #d9d9d9); padding:6px 8px; text-align:left; vertical-align:top; }
+  .wf-route-table th { background:var(--surface-2, rgba(0,0,0,0.04)); font-weight:600; white-space:nowrap; }
+  .wf-route-table td.wf-route-when { white-space:nowrap; color:var(--text-muted); }
+  .wf-route-table td.wf-route-comment { white-space:pre-wrap; word-break:break-word; }
+  .wf-route-table tr.is-current td { background:rgba(255, 196, 0, 0.12); }
+  .wf-route-result { font-weight:600; }
+  .wf-route-result.is-wait { color:var(--text-faint); font-weight:400; }
+  .wf-history-list { margin:4px 0 0; padding-left:18px; font-size:12px; color:var(--text-muted); }
+  @media (max-width: 600px) {
+    .wf-route-table thead { display:none; }
+    .wf-route-table, .wf-route-table tbody, .wf-route-table tr { display:block; width:100%; }
+    .wf-route-table tr { border:1px solid var(--border, #d9d9d9); border-radius:8px; margin-bottom:6px; overflow:hidden; }
+    .wf-route-table th, .wf-route-table td { display:block; border:none; padding:3px 10px; }
+    .wf-route-table th { padding-top:6px; }
+    .wf-route-table td[data-label]::before { content:attr(data-label) '：'; color:var(--text-faint); font-size:11px; }
+    .wf-route-table td:empty { display:none; }
+    .wf-route-table td.wf-route-when { white-space:normal; }
+  }
 </style>
 </head>
 <body>
@@ -2042,8 +2061,13 @@
           <div class="approver-box" id="wf-detail-files"></div>
         </div>
         <div class="field">
-          <label>承認の流れ</label>
-          <div class="approver-box" id="wf-detail-route"></div>
+          <label>進行状況</label>
+          <div id="wf-detail-route"></div>
+          <div id="wf-detail-history" style="display:none; margin-top:10px;"></div>
+        </div>
+        <div class="field" id="wf-detail-comment-wrap" style="display:none;">
+          <label for="wf-detail-comment">コメント（任意）</label>
+          <textarea id="wf-detail-comment" rows="2" maxlength="1000" placeholder="承認・確認・差し戻しの時に一緒に残すコメント"></textarea>
         </div>
         <p class="error-text" id="wf-detail-error" style="display:none; color:var(--sun);"></p>
         <div id="wf-detail-actions" style="display:flex; gap:8px; justify-content:flex-end; margin-top:12px;"></div>
@@ -7683,12 +7707,23 @@
     markWorkflowSeen();
   }
 
+  function workflowDetailComment(id) {
+    var backdrop = document.getElementById('wf-detail-modal-backdrop');
+    var box = document.getElementById('wf-detail-comment');
+    var actions = document.getElementById('wf-detail-actions');
+    /* 詳細を開いている申請のボタンから押した時だけ、コメント欄の中身を送る */
+    if (!backdrop || !backdrop.classList.contains('is-open') || !box || !actions) return '';
+    if (!actions.querySelector('[data-id="' + String(id).replace(/"/g, '') + '"]')) return '';
+    return box.value || '';
+  }
+
   function workflowAct(id, step, decision) {
     renderWorkflowBanner('none');
+    var comment = workflowDetailComment(id);
     fetch('/api/workflow-requests/' + encodeURIComponent(id), {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ step: step, decision: decision })
+      body: JSON.stringify({ step: step, decision: decision, comment: comment })
     }).then(function (r) {
       return r.json().then(function (data) { return { ok: r.ok, data: data }; });
     }).then(function (res) {
@@ -7730,6 +7765,90 @@
 
   /* 稟議の内容確認モーダル：承認前に本文・添付・承認の流れを確認できるようにする。
    * 自分の申請（審査中）の場合は、取下げボタンのみ表示する。 */
+  /* 2026-12-11 進行状況（サイボウズのワークフローの経路と同じく、段ごとに処理者・結果・日時・コメント）。
+   * 記録（stepLog）は最後の「申請／再申請」より後の物を使う。記録が無い以前の申請は、
+   * 各段の状態と日時から作る（コメントは無し）。 */
+  function workflowFormatDateTime(iso) {
+    if (!iso) return '';
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return String(iso).slice(0, 16);
+    var j = new Date(d.getTime() + 9 * 60 * 60 * 1000);
+    function p2(n) { return (n < 10 ? '0' : '') + n; }
+    return j.getUTCFullYear() + '/' + p2(j.getUTCMonth() + 1) + '/' + p2(j.getUTCDate()) + ' ' + p2(j.getUTCHours()) + ':' + p2(j.getUTCMinutes());
+  }
+
+  function workflowRouteRows(r) {
+    var log = Array.isArray(r.stepLog) ? r.stepLog : [];
+    var start = 0;
+    for (var i = 0; i < log.length; i++) {
+      if (log[i] && (log[i].action === '申請' || log[i].action === '再申請')) start = i;
+    }
+    var cur = log.slice(start);
+    function lastEv(step, uid) {
+      var hit = null;
+      cur.forEach(function (e) { if (e && e.step === step && (!uid || e.userId === uid)) hit = e; });
+      return hit;
+    }
+    function fromStatus(status) {
+      if (status === '承認済') return '承認';
+      if (status === '確認済') return '確認';
+      if (status === '差し戻し' || status === '却下') return status;
+      return '';
+    }
+    var rows = [];
+    var subEv = lastEv('applicant', r.applicantId);
+    rows.push({ label: '申請者', name: r.applicantName, result: subEv ? subEv.action : '申請', at: subEv ? subEv.at : r.createdAt, comment: subEv ? subEv.comment : '', current: false });
+    var closed = r.status !== '審査中';
+    if (r.approver1Id) {
+      var e1 = lastEv('approver1', r.approver1Id);
+      var res1 = e1 ? e1.action : fromStatus(r.approver1Status);
+      rows.push({ label: '承認者1', name: r.approver1Name, result: res1 || (!closed && r.currentStep === 'approver1' ? '承認待ち' : ''), at: e1 ? e1.at : (res1 ? r.approver1At : ''), comment: e1 ? e1.comment : '', current: !closed && r.currentStep === 'approver1' });
+    }
+    (r.approver2 || []).forEach(function (a) {
+      var e2 = lastEv('approver2', a.id);
+      var res2 = e2 ? e2.action : fromStatus(a.status);
+      rows.push({ label: '承認者2', name: a.name, result: res2 || (!closed && r.currentStep === 'approver2' ? '承認待ち' : ''), at: e2 ? e2.at : (res2 ? a.at : ''), comment: e2 ? e2.comment : (a.comment || ''), current: !closed && r.currentStep === 'approver2' && a.status === '承認待ち' });
+    });
+    var eF = lastEv('final', r.finalApproverId);
+    var resF = eF ? eF.action : fromStatus(r.finalApproverStatus);
+    rows.push({ label: '最終承認者', name: r.finalApproverName, result: resF || (!closed && r.currentStep === 'final' ? '決裁待ち' : ''), at: eF ? eF.at : (resF ? r.finalApproverAt : ''), comment: eF ? eF.comment : '', current: !closed && r.currentStep === 'final' });
+    (r.confirmers || []).forEach(function (c) {
+      var eC = lastEv('confirm', c.id);
+      var resC = c.status === '確認済' ? '確認' : (c.status === '確認待ち' ? '確認待ち' : '');
+      rows.push({ label: '確認者', name: c.name, result: resC, at: c.status === '確認済' ? (eC ? eC.at : c.at) : '', comment: eC ? eC.comment : (c.comment || ''), current: c.status === '確認待ち' });
+    });
+    /* 記録が無い以前の差し戻しは、理由を差し戻した段のコメントとして出す */
+    if (r.status === '差し戻し' && r.returnReason && !rows.some(function (x) { return x.result === '差し戻し' && x.comment; })) {
+      rows.forEach(function (x) { if (x.result === '差し戻し' && !x.comment) x.comment = r.returnReason; });
+    }
+    return rows;
+  }
+
+  function workflowRouteTableHtml(r) {
+    var rows = workflowRouteRows(r);
+    return '<table class="wf-route-table"><thead><tr><th>経路</th><th>処理者</th><th>結果</th><th>日時</th><th>コメント</th></tr></thead><tbody>' +
+      rows.map(function (x) {
+        var wait = !x.result || /待ち$/.test(x.result);
+        return '<tr' + (x.current ? ' class="is-current"' : '') + '>' +
+          '<th>' + esc(x.label) + '</th>' +
+          '<td data-label="処理者">' + esc(x.name || '---') + '</td>' +
+          '<td data-label="結果"><span class="wf-route-result' + (wait ? ' is-wait' : '') + '">' + esc(x.result || '---') + '</span></td>' +
+          '<td class="wf-route-when" data-label="日時">' + esc(x.at ? workflowFormatDateTime(x.at) : '') + '</td>' +
+          '<td class="wf-route-comment" data-label="コメント">' + esc(x.comment || '') + '</td>' +
+          '</tr>';
+      }).join('') + '</tbody></table>';
+  }
+
+  /* 差し戻し・再申請・取下げがあった申請は、これまでの経過を古い順に全部出す */
+  function workflowHistoryHtml(r) {
+    var log = Array.isArray(r.stepLog) ? r.stepLog : [];
+    if (!log.some(function (e) { return e && (e.action === '差し戻し' || e.action === '再申請' || e.action === '取下げ'); })) return '';
+    return '<div style="font-size:12px; font-weight:600;">これまでの経過</div><ol class="wf-history-list">' +
+      log.map(function (e) {
+        return '<li>' + esc(workflowFormatDateTime(e.at)) + '　' + esc(e.name || '') + '：' + esc(e.action || '') + (e.comment ? '（' + esc(e.comment) + '）' : '') + '</li>';
+      }).join('') + '</ol>';
+  }
+
   function workflowDetailRouteRowHtml(name, stepLabel, status, at) {
     var statusText = status ? status : '---';
     var atText = at ? ('（' + workflowFormatDate(at) + '）') : '';
@@ -7800,19 +7919,18 @@
 
     var routeBox = document.getElementById('wf-detail-route');
     if (routeBox) {
-      var rows = [];
-      if (r.approver1Id) {
-        rows.push(workflowDetailRouteRowHtml(r.approver1Name, '承認者1', r.approver1Status, r.approver1At));
+      routeBox.innerHTML = workflowRouteTableHtml(r);
+      var historyBox = document.getElementById('wf-detail-history');
+      if (historyBox) {
+        var hHtml = workflowHistoryHtml(r);
+        historyBox.innerHTML = hHtml;
+        historyBox.style.display = hHtml ? 'block' : 'none';
       }
-      (r.approver2 || []).forEach(function (a) {
-        rows.push(workflowDetailRouteRowHtml(a.name, '承認者2', a.status, a.at));
-      });
-      rows.push(workflowDetailRouteRowHtml(r.finalApproverName, '最終承認者', r.finalApproverStatus, r.finalApproverAt));
-      (r.confirmers || []).forEach(function (c) {
-        rows.push(workflowDetailRouteRowHtml(c.name, '確認者', c.status || '', c.at || ''));
-      });
-      routeBox.innerHTML = rows.join('');
     }
+    var commentWrap = document.getElementById('wf-detail-comment-wrap');
+    var commentBox = document.getElementById('wf-detail-comment');
+    if (commentBox) commentBox.value = '';
+    if (commentWrap) commentWrap.style.display = (currentUser && workflowPendingStepForUser(r, currentUser._id)) ? 'block' : 'none';
 
     var actionsEl = document.getElementById('wf-detail-actions');
     if (actionsEl) {
@@ -7895,7 +8013,7 @@
    * 申請データ（標題・内容・添付・承認ルート）はそのまま保持され、
    * 申請者が内容を確認・修正のうえ再申請できる（resubmit）。 */
   function workflowReturn(id, step) {
-    var reason = window.prompt('差し戻しの理由を入力してください（省略可）', '');
+    var reason = window.prompt('差し戻しの理由を入力してください（省略可）', workflowDetailComment(id));
     if (reason === null) return; // キャンセル
     renderWorkflowBanner('none');
     fetch('/api/workflow-requests/' + encodeURIComponent(id), {

@@ -1224,6 +1224,7 @@ async function lookupUserNames(env, ids) {
 function normalizeConfirmers(list, requestStatus) {
   return (list || []).filter(function (c) { return c && c.id; }).map(function (c) {
     var o = { id: c.id, name: c.name || '' };
+    o.comment = c.comment || '';
     if (c.status) {
       o.status = c.status;
       o.at = c.at || null;
@@ -1287,6 +1288,8 @@ function parseWorkflowRequestRow(r) {
   out.approver2 = approver2;
   out.fileNames = fileNames;
   out.confirmers = confirmers;
+  out.stepLog = parseStepLog(r.stepLogJson);
+  delete out.stepLogJson;
   out.hiddenFromSenderIds = hiddenFromSenderIds;
   out.hiddenFromReceiverIds = hiddenFromReceiverIds;
   return out;
@@ -1337,6 +1340,7 @@ async function insertTaskHistory(env, taskId, actorId, actorName, action, detail
 }
 
 async function insertWorkflowRequest(env, id, data, applicantId) {
+  await ensureStepLogColumn(env);
   var now = new Date().toISOString();
   var requestNo = await nextRequestNo(env);
   var approver2Ids = Array.isArray(data.approver2Ids) ? data.approver2Ids.filter(Boolean) : [];
@@ -1362,7 +1366,7 @@ async function insertWorkflowRequest(env, id, data, applicantId) {
     'approver1Id', 'approver1Name', 'approver1Status', 'approver1At',
     'approver2Json',
     'finalApproverId', 'finalApproverName', 'finalApproverStatus', 'finalApproverAt',
-    'confirmerJson',
+    'confirmerJson', 'stepLogJson',
     'currentStep', 'status', 'createdAt', 'updatedAt'
   ];
   var vals = [
@@ -1373,6 +1377,7 @@ async function insertWorkflowRequest(env, id, data, applicantId) {
     JSON.stringify(approver2),
     data.finalApproverId || null, namesById[data.finalApproverId] || '', '承認待ち', null,
     JSON.stringify(confirmers),
+    JSON.stringify([{ step: 'applicant', userId: applicantId, name: namesById[applicantId] || '', action: '申請', comment: '', at: now }]),
     insertCurrentStep, '審査中', now, now
   ];
   var placeholders = cols.map(function () { return '?'; }).join(', ');
@@ -1537,17 +1542,66 @@ async function withdrawWorkflowRequest(env, id, userId) {
   if (row.applicantId !== userId) return { error: 'forbidden' };
   if (row.status !== '審査中') return { error: 'already_closed' };
   var now = new Date().toISOString();
+  await ensureStepLogColumn(env);
   await env.DB.prepare(
-    'UPDATE workflow_requests SET status = ?, currentStep = ?, updatedAt = ? WHERE id = ?'
-  ).bind('取下げ', 'withdrawn', now, id).run();
+    'UPDATE workflow_requests SET status = ?, currentStep = ?, stepLogJson = ?, updatedAt = ? WHERE id = ?'
+  ).bind('取下げ', 'withdrawn', stepLogWith(row, { step: 'applicant', userId: userId, name: row.applicantName || '', action: '取下げ', comment: '', at: now }), now, id).run();
   return { ok: true };
 }
 
-async function actOnWorkflowRequest(env, id, userId, step, decision, reason) {
+/* 2026-12-11 進行状況の記録（サイボウズのワークフローの「経路」と同じく、だれが・いつ・
+ * 何をしたか・コメントを残す）。1件＝{ step, userId, name, action, comment, at }。
+ *   step   : applicant / approver1 / approver2 / final / confirm
+ *   action : 申請 / 再申請 / 取下げ / 承認 / 差し戻し / 却下 / 確認
+ * 本番のD1へこちらから列を足せないため、初めて使う時にWorker自身が列を足す
+ * （migration_051 と同じ中身。既にあれば何もしない）。 */
+var stepLogColumnReady = false;
+async function ensureStepLogColumn(env) {
+  if (stepLogColumnReady) return;
+  try {
+    await env.DB.prepare('SELECT stepLogJson FROM workflow_requests LIMIT 1').first();
+  } catch (e) {
+    try { await env.DB.prepare('ALTER TABLE workflow_requests ADD COLUMN stepLogJson TEXT').run(); } catch (e2) { /* 同時に別の処理が足した等 */ }
+  }
+  stepLogColumnReady = true;
+}
+
+function parseStepLog(raw) {
+  var l;
+  try { l = JSON.parse(raw || '[]'); } catch (e) { l = []; }
+  return Array.isArray(l) ? l : [];
+}
+
+function cleanWorkflowComment(c) {
+  return typeof c === 'string' ? c.trim().slice(0, 1000) : '';
+}
+
+function stepLogWith(row, ev) {
+  var l = parseStepLog(row.stepLogJson);
+  l.push(ev);
+  return JSON.stringify(l);
+}
+
+/* 承認・差し戻し・却下の書き込み。読んだ時から申請が変わっていない時だけ書く
+ * （同じボタンの2回押しや、別の人の操作と重なった時に、後から来た方を止める）。 */
+async function updateWorkflowIfUnchanged(env, row, setSql, values) {
+  var stmt = env.DB.prepare('UPDATE workflow_requests SET ' + setSql + ' WHERE id = ? AND updatedAt IS ?');
+  var res = await stmt.bind.apply(stmt, values.concat([row.id, row.updatedAt])).run();
+  return !(res && res.meta && res.meta.changes === 0);
+}
+
+async function actOnWorkflowRequest(env, id, userId, step, decision, reason, comment) {
+  await ensureStepLogColumn(env);
   var row = await env.DB.prepare('SELECT * FROM workflow_requests WHERE id = ?').bind(id).first();
   if (!row) return { error: 'not_found' };
   if (row.status !== '審査中') return { error: 'already_closed' };
   var now = new Date().toISOString();
+  var note = cleanWorkflowComment(decision === 'return' ? (reason || comment) : comment);
+  var info = { title: row.title, workflowType: row.workflowType, applicantName: row.applicantName };
+  var actionLabel = decision === 'reject' ? '却下' : (decision === 'return' ? '差し戻し' : '承認');
+  function logFor(stepName, name) {
+    return stepLogWith(row, { step: stepName, userId: userId, name: name || '', action: actionLabel, comment: note, at: now });
+  }
 
   if (step === 'approver1') {
     if (row.currentStep !== 'approver1') return { error: 'wrong_step' };
@@ -1555,27 +1609,29 @@ async function actOnWorkflowRequest(env, id, userId, step, decision, reason) {
     var approver2ForStep1 = [];
     try { approver2ForStep1 = JSON.parse(row.approver2Json || '[]'); } catch (e) { approver2ForStep1 = []; }
     if (!Array.isArray(approver2ForStep1)) approver2ForStep1 = [];
+    var log1 = logFor('approver1', row.approver1Name);
+    var ok1;
     if (decision === 'reject') {
-      await env.DB.prepare(
-        'UPDATE workflow_requests SET approver1Status = ?, approver1At = ?, status = ?, currentStep = ?, updatedAt = ? WHERE id = ?'
-      ).bind('却下', now, '却下', 'rejected', now, id).run();
+      ok1 = await updateWorkflowIfUnchanged(env, row,
+        'approver1Status = ?, approver1At = ?, status = ?, currentStep = ?, stepLogJson = ?, updatedAt = ?',
+        ['却下', now, '却下', 'rejected', log1, now]);
     } else if (decision === 'return') {
-      await env.DB.prepare(
-        'UPDATE workflow_requests SET approver1Status = ?, approver1At = ?, status = ?, currentStep = ?, returnReason = ?, updatedAt = ? WHERE id = ?'
-      ).bind('差し戻し', now, '差し戻し', 'returned', reason || null, now, id).run();
+      ok1 = await updateWorkflowIfUnchanged(env, row,
+        'approver1Status = ?, approver1At = ?, status = ?, currentStep = ?, returnReason = ?, stepLogJson = ?, updatedAt = ?',
+        ['差し戻し', now, '差し戻し', 'returned', note || null, log1, now]);
     } else {
       var nextStep1 = approver2ForStep1.length ? 'approver2' : 'final';
-      await env.DB.prepare(
-        'UPDATE workflow_requests SET approver1Status = ?, approver1At = ?, currentStep = ?, updatedAt = ? WHERE id = ?'
-      ).bind('承認済', now, nextStep1, now, id).run();
+      ok1 = await updateWorkflowIfUnchanged(env, row,
+        'approver1Status = ?, approver1At = ?, currentStep = ?, stepLogJson = ?, updatedAt = ?',
+        ['承認済', now, nextStep1, log1, now]);
+      if (!ok1) return { error: 'conflict' };
       var nextRecipientIds1 = nextStep1 === 'approver2'
         ? approver2ForStep1.map(function (x) { return x.id; }).filter(Boolean)
         : (row.finalApproverId ? [row.finalApproverId] : []);
-      if (nextRecipientIds1.length) {
-        return { ok: true, nextRecipientIds: nextRecipientIds1, requestInfo: { title: row.title, workflowType: row.workflowType, applicantName: row.applicantName } };
-      }
+      if (nextRecipientIds1.length) return { ok: true, nextRecipientIds: nextRecipientIds1, requestInfo: info };
+      return { ok: true };
     }
-    return { ok: true };
+    return ok1 ? { ok: true } : { error: 'conflict' };
   }
 
   if (step === 'approver2') {
@@ -1588,69 +1644,75 @@ async function actOnWorkflowRequest(env, id, userId, step, decision, reason) {
       if (list[i].id === userId && list[i].status === '承認待ち') { idx = i; break; }
     }
     if (idx === -1) return { error: 'not_your_turn' };
+    list[idx].at = now;
+    list[idx].comment = note;
+    var log2 = logFor('approver2', list[idx].name);
+    var ok2;
     if (decision === 'reject') {
       list[idx].status = '却下';
-      list[idx].at = now;
-      await env.DB.prepare(
-        'UPDATE workflow_requests SET approver2Json = ?, status = ?, currentStep = ?, updatedAt = ? WHERE id = ?'
-      ).bind(JSON.stringify(list), '却下', 'rejected', now, id).run();
+      ok2 = await updateWorkflowIfUnchanged(env, row,
+        'approver2Json = ?, status = ?, currentStep = ?, stepLogJson = ?, updatedAt = ?',
+        [JSON.stringify(list), '却下', 'rejected', log2, now]);
     } else if (decision === 'return') {
       list[idx].status = '差し戻し';
-      list[idx].at = now;
-      await env.DB.prepare(
-        'UPDATE workflow_requests SET approver2Json = ?, status = ?, currentStep = ?, returnReason = ?, updatedAt = ? WHERE id = ?'
-      ).bind(JSON.stringify(list), '差し戻し', 'returned', reason || null, now, id).run();
+      ok2 = await updateWorkflowIfUnchanged(env, row,
+        'approver2Json = ?, status = ?, currentStep = ?, returnReason = ?, stepLogJson = ?, updatedAt = ?',
+        [JSON.stringify(list), '差し戻し', 'returned', note || null, log2, now]);
     } else {
       list[idx].status = '承認済';
-      list[idx].at = now;
       var allApproved = list.every(function (x) { return x.status === '承認済'; });
       var newStep = allApproved ? 'final' : 'approver2';
-      await env.DB.prepare(
-        'UPDATE workflow_requests SET approver2Json = ?, currentStep = ?, updatedAt = ? WHERE id = ?'
-      ).bind(JSON.stringify(list), newStep, now, id).run();
-      if (newStep === 'final' && row.finalApproverId) {
-        return { ok: true, nextRecipientIds: [row.finalApproverId], requestInfo: { title: row.title, workflowType: row.workflowType, applicantName: row.applicantName } };
-      }
+      ok2 = await updateWorkflowIfUnchanged(env, row,
+        'approver2Json = ?, currentStep = ?, stepLogJson = ?, updatedAt = ?',
+        [JSON.stringify(list), newStep, log2, now]);
+      if (!ok2) return { error: 'conflict' };
+      if (newStep === 'final' && row.finalApproverId) return { ok: true, nextRecipientIds: [row.finalApproverId], requestInfo: info };
+      return { ok: true };
     }
-    return { ok: true };
+    return ok2 ? { ok: true } : { error: 'conflict' };
   }
 
   if (step === 'final') {
     if (row.currentStep !== 'final') return { error: 'wrong_step' };
     if (row.finalApproverId !== userId) return { error: 'not_your_turn' };
+    var logF = logFor('final', row.finalApproverName);
     if (decision === 'reject') {
-      await env.DB.prepare(
-        'UPDATE workflow_requests SET finalApproverStatus = ?, finalApproverAt = ?, status = ?, currentStep = ?, updatedAt = ? WHERE id = ?'
-      ).bind('却下', now, '却下', 'rejected', now, id).run();
-    } else if (decision === 'return') {
-      await env.DB.prepare(
-        'UPDATE workflow_requests SET finalApproverStatus = ?, finalApproverAt = ?, status = ?, currentStep = ?, returnReason = ?, updatedAt = ? WHERE id = ?'
-      ).bind('差し戻し', now, '差し戻し', 'returned', reason || null, now, id).run();
-    } else {
-      /* 2026-12-11 最終承認と同時に、確認者を「確認待ち」にする（最終承認者本人が確認者にも
-       * 入っている場合は、その人の分は確認済とする）。確認者へはここで知らせる。 */
-      var finConfirmersRaw;
-      try { finConfirmersRaw = JSON.parse(row.confirmerJson || '[]'); } catch (e) { finConfirmersRaw = []; }
-      if (!Array.isArray(finConfirmersRaw)) finConfirmersRaw = [];
-      var finConfirmers = finConfirmersRaw.filter(function (c) { return c && c.id; }).map(function (c) {
-        var self = c.id === userId;
-        return { id: c.id, name: c.name || '', status: self ? '確認済' : '確認待ち', at: self ? now : null };
-      });
-      await env.DB.prepare(
-        'UPDATE workflow_requests SET finalApproverStatus = ?, finalApproverAt = ?, status = ?, currentStep = ?, confirmerJson = ?, updatedAt = ? WHERE id = ?'
-      ).bind('承認済', now, '承認済', 'done', JSON.stringify(finConfirmers), now, id).run();
-      var finResult = {
-        ok: true,
-        requestInfo: { title: row.title, workflowType: row.workflowType, applicantName: row.applicantName },
-        confirmerNotifyIds: finConfirmers.filter(function (c) { return c.status === '確認待ち'; }).map(function (c) { return c.id; })
-      };
-      /* 最終決済が完了した時点で、申請者本人へ通知する（確認者がまだ確認していなくても、
-       * 決済フロー自体はここで完了済みのため通知してよい）。申請者自身が最終承認者を
-       * 兼ねているケース（自分で自分の申請を決済した場合）は通知不要。 */
-      if (row.applicantId && row.applicantId !== userId) finResult.completedApplicantId = row.applicantId;
-      return finResult;
+      var okR = await updateWorkflowIfUnchanged(env, row,
+        'finalApproverStatus = ?, finalApproverAt = ?, status = ?, currentStep = ?, stepLogJson = ?, updatedAt = ?',
+        ['却下', now, '却下', 'rejected', logF, now]);
+      return okR ? { ok: true } : { error: 'conflict' };
     }
-    return { ok: true };
+    if (decision === 'return') {
+      var okT = await updateWorkflowIfUnchanged(env, row,
+        'finalApproverStatus = ?, finalApproverAt = ?, status = ?, currentStep = ?, returnReason = ?, stepLogJson = ?, updatedAt = ?',
+        ['差し戻し', now, '差し戻し', 'returned', note || null, logF, now]);
+      return okT ? { ok: true } : { error: 'conflict' };
+    }
+    /* 最終承認と同時に、確認者を「確認待ち」にする（最終承認者本人が確認者にも
+     * 入っている場合は、その人の分は確認済とする）。確認者へはここで知らせる。 */
+    var finConfirmersRaw;
+    try { finConfirmersRaw = JSON.parse(row.confirmerJson || '[]'); } catch (e) { finConfirmersRaw = []; }
+    if (!Array.isArray(finConfirmersRaw)) finConfirmersRaw = [];
+    var finConfirmers = finConfirmersRaw.filter(function (c) { return c && c.id; }).map(function (c) {
+      var self = c.id === userId;
+      return { id: c.id, name: c.name || '', status: self ? '確認済' : '確認待ち', at: self ? now : null, comment: '' };
+    });
+    var finLog = parseStepLog(logF);
+    finConfirmers.forEach(function (c) {
+      if (c.status === '確認済') finLog.push({ step: 'confirm', userId: c.id, name: c.name, action: '確認', comment: '', at: now });
+    });
+    var okA = await updateWorkflowIfUnchanged(env, row,
+      'finalApproverStatus = ?, finalApproverAt = ?, status = ?, currentStep = ?, confirmerJson = ?, stepLogJson = ?, updatedAt = ?',
+      ['承認済', now, '承認済', 'done', JSON.stringify(finConfirmers), JSON.stringify(finLog), now]);
+    if (!okA) return { error: 'conflict' };
+    var finResult = {
+      ok: true,
+      requestInfo: info,
+      confirmerNotifyIds: finConfirmers.filter(function (c) { return c.status === '確認待ち'; }).map(function (c) { return c.id; })
+    };
+    /* 最終決済が完了した時点で、申請者本人へ通知する（申請者自身が最終承認者を兼ねる時は不要）。 */
+    if (row.applicantId && row.applicantId !== userId) finResult.completedApplicantId = row.applicantId;
+    return finResult;
   }
 
   return { error: 'invalid_step' };
@@ -1659,7 +1721,9 @@ async function actOnWorkflowRequest(env, id, userId, step, decision, reason) {
 /* 2026-12-11 確認者が「確認しました」を押す。承認済の申請だけ。自分の分だけ確認済にする。
  * 確認者の欄はJSONで持っているため、同時に2人が押しても消し合わないよう、
  * 読んだ時と同じ中身の時だけ書き込み、違っていたら読み直してやり直す。 */
-async function confirmWorkflowRequest(env, id, userId) {
+async function confirmWorkflowRequest(env, id, userId, comment) {
+  await ensureStepLogColumn(env);
+  var note = cleanWorkflowComment(comment);
   for (var attempt = 0; attempt < 3; attempt++) {
     var row = await env.DB.prepare('SELECT * FROM workflow_requests WHERE id = ?').bind(id).first();
     if (!row) return { error: 'not_found' };
@@ -1668,8 +1732,7 @@ async function confirmWorkflowRequest(env, id, userId) {
     try { raw = JSON.parse(row.confirmerJson || '[]'); } catch (e) { raw = []; }
     if (!Array.isArray(raw)) raw = [];
     var list = normalizeConfirmers(raw, row.status).map(function (c) {
-      var o = { id: c.id, name: c.name, status: c.status, at: c.at };
-      return o;
+      return { id: c.id, name: c.name, status: c.status, at: c.at, comment: c.comment || '' };
     });
     var mine = list.filter(function (c) { return c.id === userId; })[0];
     if (!mine) return { error: 'forbidden' };
@@ -1677,9 +1740,11 @@ async function confirmWorkflowRequest(env, id, userId) {
     var now = new Date().toISOString();
     mine.status = '確認済';
     mine.at = now;
+    mine.comment = note;
+    var cfLog = stepLogWith(row, { step: 'confirm', userId: userId, name: mine.name, action: '確認', comment: note, at: now });
     var upd = await env.DB.prepare(
-      'UPDATE workflow_requests SET confirmerJson = ?, updatedAt = ? WHERE id = ? AND confirmerJson IS ?'
-    ).bind(JSON.stringify(list), now, id, row.confirmerJson).run();
+      'UPDATE workflow_requests SET confirmerJson = ?, stepLogJson = ?, updatedAt = ? WHERE id = ? AND confirmerJson IS ? AND stepLogJson IS ?'
+    ).bind(JSON.stringify(list), cfLog, now, id, row.confirmerJson, row.stepLogJson === undefined ? null : row.stepLogJson).run();
     if (upd && upd.meta && upd.meta.changes === 0) continue;
     return {
       ok: true,
@@ -1732,6 +1797,7 @@ async function notifyConfirmers(env, ids, info, requestId, isReminder) {
 }
 
 async function resubmitWorkflowRequest(env, id, userId, data) {
+  await ensureStepLogColumn(env);
   /* 差し戻された申請を、申請者が内容を確認・修正のうえ再申請する。
    * 承認ルート（承認者1・承認者2・最終承認者・確認者）は変更せず、
    * 各ステップの承認状況だけを「承認待ち」にリセットして審査を最初からやり直す。 */
@@ -1761,11 +1827,13 @@ async function resubmitWorkflowRequest(env, id, userId, data) {
   await env.DB.prepare(
     'UPDATE workflow_requests SET title = ?, content = ?, fileNames = ?, ' +
     'approver1Status = ?, approver1At = ?, approver2Json = ?, finalApproverStatus = ?, finalApproverAt = ?, ' +
-    'returnReason = ?, status = ?, currentStep = ?, updatedAt = ? WHERE id = ?'
+    'returnReason = ?, status = ?, currentStep = ?, stepLogJson = ?, updatedAt = ? WHERE id = ?'
   ).bind(
     title, content, JSON.stringify(fileNames),
     newApprover1Status, null, JSON.stringify(approver2), '承認待ち', null,
-    null, '審査中', nextStep, now, id
+    null, '審査中', nextStep,
+    stepLogWith(row, { step: 'applicant', userId: userId, name: row.applicantName || '', action: '再申請', comment: '', at: now }),
+    now, id
   ).run();
   return { ok: true };
 }
@@ -1786,8 +1854,12 @@ async function setWorkflowRequestHidden(env, id, userId, list, hidden) {
     var approver2 = [];
     try { approver2 = JSON.parse(row.approver2Json || '[]'); } catch (e) { approver2 = []; }
     if (!Array.isArray(approver2)) approver2 = [];
+    var receiverConfirmers = [];
+    try { receiverConfirmers = JSON.parse(row.confirmerJson || '[]'); } catch (e) { receiverConfirmers = []; }
+    if (!Array.isArray(receiverConfirmers)) receiverConfirmers = [];
     var isInvolved = row.approver1Id === userId || row.finalApproverId === userId ||
-      approver2.some(function (a) { return a.id === userId; });
+      approver2.some(function (a) { return a.id === userId; }) ||
+      receiverConfirmers.some(function (c) { return c && c.id === userId; });
     if (!isInvolved) return { error: 'forbidden' };
     col = 'hiddenFromReceiverJson';
   } else {
@@ -2275,6 +2347,7 @@ async function handleApi(pathname, request, env, authedUserId) {
 
   if (resource === 'workflow-requests') {
     if (request.method === 'GET' && !id) {
+      await ensureStepLogColumn(env);
       var wfListResult = await env.DB.prepare('SELECT * FROM workflow_requests ORDER BY requestNo DESC').all();
       var wfParsedRows = (wfListResult.results || []).map(parseWorkflowRequestRow);
       /* 関係者（申請者・承認者1・承認者2・最終承認者・確認者）以外には見せない
@@ -2356,7 +2429,7 @@ async function handleApi(pathname, request, env, authedUserId) {
         return json({ ok: true });
       }
       if (wfActionData.step === 'confirm') {
-        var cfResult = await confirmWorkflowRequest(env, id, authedUserId);
+        var cfResult = await confirmWorkflowRequest(env, id, authedUserId, wfActionData.comment);
         if (cfResult.error) return json(cfResult, 400);
         if (cfResult.applicantId) {
           var cfLabel = cfResult.requestInfo.title || cfResult.requestInfo.workflowType || '申請';
@@ -2379,7 +2452,8 @@ async function handleApi(pathname, request, env, authedUserId) {
       if (!wfActionData.decision) {
         return json({ error: 'invalid_request' }, 400);
       }
-      var actResult = await actOnWorkflowRequest(env, id, authedUserId, wfActionData.step, wfActionData.decision, wfActionData.reason);
+      var actResult = await actOnWorkflowRequest(env, id, authedUserId, wfActionData.step, wfActionData.decision, wfActionData.reason, wfActionData.comment);
+      if (actResult.error === 'conflict') return json(actResult, 409);
       if (actResult.error) return json(actResult, 400);
       if (actResult.nextRecipientIds && actResult.nextRecipientIds.length) {
         /* 承認の番が次の承認者へ進んだ場合、その人（たち）へもメール・プッシュで通知する
