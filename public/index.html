@@ -7382,7 +7382,16 @@
     }).catch(function () { /* 一覧の取得に失敗した場合は既存の表示を維持する */ });
   }
 
+  function workflowConfirmersPendingNames(req) {
+    if (req.status !== '承認済') return [];
+    return (req.confirmers || []).filter(function (c) { return c && c.status === '確認待ち'; }).map(function (c) { return c.name || '---'; });
+  }
+
+  /* 2026-12-11 今この人が何をする番かは、サーバーが一覧に付けて返す myAction を正とする
+   * （承認者1／承認者2／最終承認者／確認者）。ログイン中の本人について計算された値なので、
+   * 本人以外のIDで聞かれた時と、古いサーバーで myAction が無い時だけ、従来の判定を使う。 */
   function workflowPendingStepForUser(req, userId) {
+    if (currentUser && userId === currentUser._id && req.myAction !== undefined) return req.myAction || null;
     if (!userId || req.status !== '審査中') return null;
     if (req.currentStep === 'approver1' && req.approver1Id === userId) return 'approver1';
     if (req.currentStep === 'approver2') {
@@ -7411,6 +7420,7 @@
     return workflowRequests.filter(function (r) {
       if (r.approver1Id === uid) return true;
       if (r.finalApproverId === uid) return true;
+      if ((r.confirmers || []).some(function (c) { return c && c.id === uid; })) return true;
       return (r.approver2 || []).some(function (a) { return a.id === uid; });
     });
   }
@@ -7424,7 +7434,7 @@
   }
 
   function workflowStatusLabel(req) {
-    if (req.status === '承認済') return '承認済';
+    if (req.status === '承認済') return workflowConfirmersPendingNames(req).length ? '承認済（確認待ち）' : '承認済';
     if (req.status === '却下') return '却下';
     if (req.status === '取下げ') return '取下げ';
     if (req.status === '差し戻し') return '差し戻し';
@@ -7434,7 +7444,10 @@
   }
 
   function workflowCurrentHandlerLabel(req) {
-    if (req.status === '承認済') return '（完了）';
+    if (req.status === '承認済') {
+      var cfNames = workflowConfirmersPendingNames(req);
+      return cfNames.length ? ('確認：' + cfNames.join('・')) : '（完了）';
+    }
     if (req.status === '却下') return '（却下）';
     if (req.status === '取下げ') return '（取下げ済）';
     if (req.status === '差し戻し') return '（再申請待ち：' + (req.applicantName || '申請者') + '）';
@@ -7521,7 +7534,9 @@
       approveBody.innerHTML = involved.map(function (r) {
         var myStep = currentUser ? workflowPendingStepForUser(r, currentUser._id) : null;
         var actionHtml = '';
-        if (myStep) {
+        if (myStep === 'confirm') {
+          actionHtml = '<button class="btn-primary" type="button" style="padding:5px 12px; font-size:12px;" data-action="wf-confirm" data-id="' + esc(r.id) + '">確認しました</button>';
+        } else if (myStep) {
           actionHtml =
             '<button class="btn-primary" type="button" style="padding:5px 12px; font-size:12px;" data-action="wf-approve" data-id="' + esc(r.id) + '" data-step="' + esc(myStep) + '">承認する</button> ' +
             '<button class="btn-secondary" type="button" style="padding:5px 12px; font-size:12px;" data-action="wf-return" data-id="' + esc(r.id) + '" data-step="' + esc(myStep) + '">差し戻す</button> ' +
@@ -7683,6 +7698,21 @@
     }).catch(function () { renderWorkflowBanner('error'); });
   }
 
+  function workflowRemindConfirmers(id) {
+    if (!window.confirm('まだ確認していない確認者に、もう一度お知らせ・メールを送ります。よろしいですか？')) return;
+    renderWorkflowBanner('none');
+    fetch('/api/workflow-requests/' + encodeURIComponent(id), {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ step: 'remind-confirmers' })
+    }).then(function (r) {
+      return r.json().then(function (data) { return { ok: r.ok, data: data }; });
+    }).then(function (res) {
+      if (!res.ok) { renderWorkflowBanner('error'); return; }
+      window.alert('確認者' + (res.data && res.data.notified ? res.data.notified + '人' : '') + 'に知らせました。');
+    }).catch(function () { renderWorkflowBanner('error'); });
+  }
+
   /* 「実際の画面で見る」「再利用する」の入口。申請の種類に応じて
    * 通勤届・住所届フォーム、または各部署の動的フォームを開く。対応する画面が
    * 見つからない種類（画面キャプチャ未対応のもの）の場合はその旨を知らせる。 */
@@ -7779,7 +7809,7 @@
       });
       rows.push(workflowDetailRouteRowHtml(r.finalApproverName, '最終承認者', r.finalApproverStatus, r.finalApproverAt));
       (r.confirmers || []).forEach(function (c) {
-        rows.push(workflowDetailRouteRowHtml(c.name, '確認者', '', ''));
+        rows.push(workflowDetailRouteRowHtml(c.name, '確認者', c.status || '', c.at || ''));
       });
       routeBox.innerHTML = rows.join('');
     }
@@ -7794,7 +7824,15 @@
       if (isOwnRequest) {
         actionsHtml += '<button class="btn-secondary" type="button" data-action="wf-reuse-apply" data-id="' + esc(r.id) + '">再利用する</button>';
       }
-      if (myStep) {
+      var cfPendingNames = workflowConfirmersPendingNames(r);
+      var isInvolvedApprover = currentUser && (r.approver1Id === currentUser._id || r.finalApproverId === currentUser._id ||
+        (r.approver2 || []).some(function (a) { return a && a.id === currentUser._id; }));
+      if (myStep === 'confirm') {
+        actionsHtml += '<button class="btn-primary" type="button" data-action="wf-confirm" data-id="' + esc(r.id) + '">確認しました</button>';
+      } else if (r.status === '承認済' && cfPendingNames.length && (isOwnRequest || isInvolvedApprover || (currentUser && currentUser.role === '管理者'))) {
+        actionsHtml += '<button class="btn-secondary" type="button" data-action="wf-remind-confirmers" data-id="' + esc(r.id) + '">確認者に知らせ直す（' + esc(cfPendingNames.join('・')) + '）</button>';
+      }
+      if (myStep && myStep !== 'confirm') {
         actionsHtml +=
           '<button class="btn-secondary" type="button" data-action="wf-reject" data-id="' + esc(r.id) + '" data-step="' + esc(myStep) + '">却下する</button>' +
           '<button class="btn-secondary" type="button" data-action="wf-return" data-id="' + esc(r.id) + '" data-step="' + esc(myStep) + '">差し戻す</button>' +
@@ -11073,7 +11111,7 @@
     var approvalTasks = workflowMyPendingApprovals().slice().sort(function (a, b) {
       return (a.createdAt || '').localeCompare(b.createdAt || '');
     }).map(function (r) {
-      return { kind: 'approval', label: '承認待ち', title: (r.title || '（標題なし）') + '／' + (r.applicantName || ''), days: null, action: 'open-wf-approve', id: r.id };
+      return { kind: 'approval', label: workflowPendingStepForUser(r, currentUser && currentUser._id) === 'confirm' ? '確認待ち' : '承認待ち', title: (r.title || '（標題なし）') + '／' + (r.applicantName || ''), days: null, action: 'open-wf-approve', id: r.id };
     });
     var all = collectManualTasks().concat(approvalTasks).concat(collectDeadlineTasks());
     body.innerHTML = all.map(function (t) {
@@ -13136,6 +13174,8 @@
     else if (action === 'clear-wf-search') { clearWorkflowSearch(); }
     else if (action === 'open-wf-approve') { showScreen('screen-my-workflow'); switchWorkflowTab('approve'); }
     else if (action === 'wf-approve') { workflowAct(el.dataset.id, el.dataset.step, 'approve'); }
+    else if (action === 'wf-confirm') { workflowAct(el.dataset.id, 'confirm', 'confirm'); }
+    else if (action === 'wf-remind-confirmers') { workflowRemindConfirmers(el.dataset.id); }
     else if (action === 'wf-reject') { workflowAct(el.dataset.id, el.dataset.step, 'reject'); }
     else if (action === 'open-wf-detail') { openWfDetail(el.dataset.id); }
     else if (action === 'close-wf-detail-panel') { closeWfDetailPanel(); }

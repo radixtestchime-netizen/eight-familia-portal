@@ -1221,6 +1221,43 @@ async function lookupUserNames(env, ids) {
   return map;
 }
 
+function normalizeConfirmers(list, requestStatus) {
+  return (list || []).filter(function (c) { return c && c.id; }).map(function (c) {
+    var o = { id: c.id, name: c.name || '' };
+    if (c.status) {
+      o.status = c.status;
+      o.at = c.at || null;
+    } else if (requestStatus === '承認済') {
+      o.status = '確認待ち';
+      o.at = null;
+      o.legacy = true;
+    } else {
+      o.status = null;
+      o.at = null;
+    }
+    return o;
+  });
+}
+
+/* 2026-12-11 「今この人が何をする番か」をサーバー側で1か所で決める（未処理一覧・件数・ボタンの元）。
+ *   審査中：承認者1／承認者2（自分の分が承認待ち）／最終承認者 の今の段
+ *   承認済：確認者のうち、自分の分がまだ「確認待ち」
+ *   それ以外（却下・取下げ・差し戻し）：なし
+ * 承認・確認の実際の操作は、それぞれの処理でもう一度同じ条件を確かめる。 */
+function workflowActionForUser(r, uid) {
+  if (!uid || !r) return null;
+  if (r.status === '審査中') {
+    if (r.currentStep === 'approver1' && r.approver1Id === uid) return 'approver1';
+    if (r.currentStep === 'approver2' && (r.approver2 || []).some(function (a) { return a && a.id === uid && a.status === '承認待ち'; })) return 'approver2';
+    if (r.currentStep === 'final' && r.finalApproverId === uid) return 'final';
+    return null;
+  }
+  if (r.status === '承認済') {
+    if ((r.confirmers || []).some(function (c) { return c && c.id === uid && c.status === '確認待ち'; })) return 'confirm';
+  }
+  return null;
+}
+
 function parseWorkflowRequestRow(r) {
   var approver2;
   try { approver2 = JSON.parse(r.approver2Json || '[]'); } catch (e) { approver2 = []; }
@@ -1233,6 +1270,9 @@ function parseWorkflowRequestRow(r) {
   var confirmers;
   try { confirmers = JSON.parse(r.confirmerJson || '[]'); } catch (e) { confirmers = []; }
   if (!Array.isArray(confirmers)) confirmers = [];
+  /* 2026-12-11 確認者にも「確認待ち→確認済」の段を設けた。それ以前に最終承認された申請の
+   * 確認者には状態が入っていないため、承認済なら「確認待ち」（legacy印つき）として返す。 */
+  confirmers = normalizeConfirmers(confirmers, r.status);
   /* 送信一覧・受信一覧それぞれで「削除」（自分の画面からだけ非表示）した
    * ユーザーIDの一覧。画面側はこの配列に自分のIDが含まれていれば、該当する
    * 一覧からその申請を除外して表示する。 */
@@ -1587,24 +1627,108 @@ async function actOnWorkflowRequest(env, id, userId, step, decision, reason) {
         'UPDATE workflow_requests SET finalApproverStatus = ?, finalApproverAt = ?, status = ?, currentStep = ?, returnReason = ?, updatedAt = ? WHERE id = ?'
       ).bind('差し戻し', now, '差し戻し', 'returned', reason || null, now, id).run();
     } else {
+      /* 2026-12-11 最終承認と同時に、確認者を「確認待ち」にする（最終承認者本人が確認者にも
+       * 入っている場合は、その人の分は確認済とする）。確認者へはここで知らせる。 */
+      var finConfirmersRaw;
+      try { finConfirmersRaw = JSON.parse(row.confirmerJson || '[]'); } catch (e) { finConfirmersRaw = []; }
+      if (!Array.isArray(finConfirmersRaw)) finConfirmersRaw = [];
+      var finConfirmers = finConfirmersRaw.filter(function (c) { return c && c.id; }).map(function (c) {
+        var self = c.id === userId;
+        return { id: c.id, name: c.name || '', status: self ? '確認済' : '確認待ち', at: self ? now : null };
+      });
       await env.DB.prepare(
-        'UPDATE workflow_requests SET finalApproverStatus = ?, finalApproverAt = ?, status = ?, currentStep = ?, updatedAt = ? WHERE id = ?'
-      ).bind('承認済', now, '承認済', 'done', now, id).run();
+        'UPDATE workflow_requests SET finalApproverStatus = ?, finalApproverAt = ?, status = ?, currentStep = ?, confirmerJson = ?, updatedAt = ? WHERE id = ?'
+      ).bind('承認済', now, '承認済', 'done', JSON.stringify(finConfirmers), now, id).run();
+      var finResult = {
+        ok: true,
+        requestInfo: { title: row.title, workflowType: row.workflowType, applicantName: row.applicantName },
+        confirmerNotifyIds: finConfirmers.filter(function (c) { return c.status === '確認待ち'; }).map(function (c) { return c.id; })
+      };
       /* 最終決済が完了した時点で、申請者本人へ通知する（確認者がまだ確認していなくても、
        * 決済フロー自体はここで完了済みのため通知してよい）。申請者自身が最終承認者を
        * 兼ねているケース（自分で自分の申請を決済した場合）は通知不要。 */
-      if (row.applicantId && row.applicantId !== userId) {
-        return {
-          ok: true,
-          completedApplicantId: row.applicantId,
-          requestInfo: { title: row.title, workflowType: row.workflowType, applicantName: row.applicantName }
-        };
-      }
+      if (row.applicantId && row.applicantId !== userId) finResult.completedApplicantId = row.applicantId;
+      return finResult;
     }
     return { ok: true };
   }
 
   return { error: 'invalid_step' };
+}
+
+/* 2026-12-11 確認者が「確認しました」を押す。承認済の申請だけ。自分の分だけ確認済にする。
+ * 確認者の欄はJSONで持っているため、同時に2人が押しても消し合わないよう、
+ * 読んだ時と同じ中身の時だけ書き込み、違っていたら読み直してやり直す。 */
+async function confirmWorkflowRequest(env, id, userId) {
+  for (var attempt = 0; attempt < 3; attempt++) {
+    var row = await env.DB.prepare('SELECT * FROM workflow_requests WHERE id = ?').bind(id).first();
+    if (!row) return { error: 'not_found' };
+    if (row.status !== '承認済') return { error: 'not_approved' };
+    var raw;
+    try { raw = JSON.parse(row.confirmerJson || '[]'); } catch (e) { raw = []; }
+    if (!Array.isArray(raw)) raw = [];
+    var list = normalizeConfirmers(raw, row.status).map(function (c) {
+      var o = { id: c.id, name: c.name, status: c.status, at: c.at };
+      return o;
+    });
+    var mine = list.filter(function (c) { return c.id === userId; })[0];
+    if (!mine) return { error: 'forbidden' };
+    if (mine.status === '確認済') return { ok: true, already: true };
+    var now = new Date().toISOString();
+    mine.status = '確認済';
+    mine.at = now;
+    var upd = await env.DB.prepare(
+      'UPDATE workflow_requests SET confirmerJson = ?, updatedAt = ? WHERE id = ? AND confirmerJson IS ?'
+    ).bind(JSON.stringify(list), now, id, row.confirmerJson).run();
+    if (upd && upd.meta && upd.meta.changes === 0) continue;
+    return {
+      ok: true,
+      applicantId: (row.applicantId && row.applicantId !== userId) ? row.applicantId : null,
+      confirmerName: mine.name,
+      allConfirmed: list.every(function (c) { return c.status === '確認済'; }),
+      requestInfo: { title: row.title, workflowType: row.workflowType, applicantName: row.applicantName }
+    };
+  }
+  return { error: 'conflict' };
+}
+
+/* 2026-12-11 まだ確認していない確認者へ知らせ直す（承認済の申請だけ）。
+ * 申請者・承認者・最終承認者・管理者が押せる。 */
+async function confirmerReminderTargets(env, id, userId) {
+  var row = await env.DB.prepare('SELECT * FROM workflow_requests WHERE id = ?').bind(id).first();
+  if (!row) return { error: 'not_found' };
+  if (row.status !== '承認済') return { error: 'not_approved' };
+  var r = parseWorkflowRequestRow(row);
+  var involved = r.applicantId === userId || r.approver1Id === userId || r.finalApproverId === userId ||
+    (r.approver2 || []).some(function (a) { return a && a.id === userId; });
+  if (!involved && !(await isAdminUser(env, userId))) return { error: 'forbidden' };
+  var ids = (r.confirmers || []).filter(function (c) { return c.status === '確認待ち'; }).map(function (c) { return c.id; });
+  return { ok: true, ids: ids, requestInfo: { title: row.title, workflowType: row.workflowType, applicantName: row.applicantName } };
+}
+
+async function notifyConfirmers(env, ids, info, requestId, isReminder) {
+  if (!ids || !ids.length) return;
+  var label = info.title || info.workflowType || '申請';
+  var who = info.applicantName || '申請者';
+  var url = '/?openWorkflow=' + encodeURIComponent(requestId);
+  try {
+    await sendNotificationEmails(env, ids,
+      '【社内ポータル】' + (isReminder ? '確認のお願い（再送）' : '確認のお願い') + '：' + label,
+      who + 'さんの「' + label + '」が最終承認されました。\n' +
+      'あなたは確認者に入っています。内容を確かめて、社内ポータルの「申請一覧」→「未処理一覧」から「確認しました」を押してください。\n\n' +
+      'https://eight-familia-portal.radixtestchime.workers.dev/');
+  } catch (e) { /* 通知メールの失敗は処理に影響させない */ }
+  try {
+    await sendPushToUsers(env, ids, {
+      title: '確認をお願いします',
+      body: who + 'さんの「' + label + '」が承認されました。確認者として確認してください。',
+      url: url
+    });
+  } catch (e) { /* プッシュ通知の失敗は処理に影響させない */ }
+  try {
+    await createNotifications(env, ids, 'confirm_pending', 'ワークフローの確認があります',
+      who + 'さんの「' + label + '」（承認済）', url);
+  } catch (e) { /* お知らせ記録の失敗は処理に影響させない */ }
 }
 
 async function resubmitWorkflowRequest(env, id, userId, data) {
@@ -2166,6 +2290,7 @@ async function handleApi(pathname, request, env, authedUserId) {
           return false;
         });
       }
+      wfParsedRows.forEach(function (r) { r.myAction = workflowActionForUser(r, authedUserId); });
       return json(wfParsedRows);
     }
     if (request.method === 'POST' && !id) {
@@ -2230,6 +2355,27 @@ async function handleApi(pathname, request, env, authedUserId) {
         if (wfHideResult.error) return json(wfHideResult, 400);
         return json({ ok: true });
       }
+      if (wfActionData.step === 'confirm') {
+        var cfResult = await confirmWorkflowRequest(env, id, authedUserId);
+        if (cfResult.error) return json(cfResult, 400);
+        if (cfResult.applicantId) {
+          var cfLabel = cfResult.requestInfo.title || cfResult.requestInfo.workflowType || '申請';
+          var cfBody = '「' + cfLabel + '」を' + (cfResult.confirmerName || '確認者') + 'さんが確認しました。' + (cfResult.allConfirmed ? '（確認者全員の確認が済みました）' : '');
+          try {
+            await sendPushToUsers(env, [cfResult.applicantId], { title: '申請が確認されました', body: cfBody, url: '/?openWorkflow=' + encodeURIComponent(id) });
+          } catch (e) { /* プッシュ通知の失敗は処理に影響させない */ }
+          try {
+            await createNotifications(env, [cfResult.applicantId], 'workflow_confirmed', '申請したワークフローが確認されました', cfBody, '/?openWorkflow=' + encodeURIComponent(id));
+          } catch (e) { /* お知らせ記録の失敗は処理に影響させない */ }
+        }
+        return json({ ok: true });
+      }
+      if (wfActionData.step === 'remind-confirmers') {
+        var rmResult = await confirmerReminderTargets(env, id, authedUserId);
+        if (rmResult.error) return json(rmResult, 400);
+        await notifyConfirmers(env, rmResult.ids, rmResult.requestInfo, id, true);
+        return json({ ok: true, notified: rmResult.ids.length });
+      }
       if (!wfActionData.decision) {
         return json({ error: 'invalid_request' }, 400);
       }
@@ -2261,6 +2407,9 @@ async function handleApi(pathname, request, env, authedUserId) {
             '/?openWorkflow=' + encodeURIComponent(id)
           );
         } catch (e) { /* お知らせ記録の失敗は承認処理に影響させない */ }
+      }
+      if (actResult.confirmerNotifyIds && actResult.confirmerNotifyIds.length) {
+        await notifyConfirmers(env, actResult.confirmerNotifyIds, actResult.requestInfo, id, false);
       }
       /* 最終決済が完了した場合は、申請者本人へ「決済されました」の通知を送る
        * （確認者の確認が未完了でも、決済フロー自体はここで完了しているため通知する）。 */
