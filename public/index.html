@@ -1447,7 +1447,7 @@
       </div>
     </section>
 
-    <div class="theme-modal-backdrop" id="cal-watch-modal-backdrop" data-action="close-cal-watch-panel">
+    <div class="theme-modal-backdrop" id="cal-watch-modal-backdrop" data-action="stop">
       <div class="theme-modal" data-action="stop" style="width:360px;">
         <div class="theme-modal-head">
           <h3>表示する人を選択</h3>
@@ -1461,7 +1461,7 @@
     <!-- 予定作成の「参加者」欄に、よく使うメンバーの組み合わせを独自のグループタブ
          として追加するための共通モーダル。追加したグループは全員の画面に表示され、
          誰でも追加・削除できる（承認フロー等とは違い単なる入力補助のため）。 -->
-    <div class="theme-modal-backdrop" id="participant-group-modal-backdrop" data-action="close-participant-group-modal">
+    <div class="theme-modal-backdrop" id="participant-group-modal-backdrop" data-action="stop">
       <div class="theme-modal" data-action="stop" style="width:380px;">
         <div class="theme-modal-head">
           <h3>参加者グループを作成</h3>
@@ -1482,7 +1482,7 @@
       </div>
     </div>
 
-    <div class="theme-modal-backdrop" id="event-modal-backdrop" data-action="close-event-panel">
+    <div class="theme-modal-backdrop" id="event-modal-backdrop" data-action="stop">
       <div class="theme-modal" id="event-modal" data-action="stop" style="width:460px;">
         <div class="theme-modal-head">
           <h3 id="event-modal-title">予定を追加</h3>
@@ -1645,7 +1645,7 @@
     </div>
 
     <!-- 施設の設定（管理者だけ）：追加・名前の変更・並べ替え・削除 -->
-    <div class="theme-modal-backdrop" id="facility-modal-backdrop" data-action="close-facility-settings">
+    <div class="theme-modal-backdrop" id="facility-modal-backdrop" data-action="stop">
       <div class="theme-modal" data-action="stop" style="width:420px;">
         <div class="theme-modal-head">
           <h3>施設の設定</h3>
@@ -1661,7 +1661,7 @@
       </div>
     </div>
 
-    <div class="theme-modal-backdrop" id="task-modal-backdrop" data-action="close-task-panel">
+    <div class="theme-modal-backdrop" id="task-modal-backdrop" data-action="stop">
       <div class="theme-modal" id="task-modal" data-action="stop" style="width:460px;">
         <div class="theme-modal-head">
           <h3 id="task-modal-title">タスク作成</h3>
@@ -1718,11 +1718,16 @@
     </div>
 
     <!-- ============ 日程アンケート：作る・設定を変える ============ -->
-    <div class="theme-modal-backdrop" id="poll-form-modal-backdrop" data-action="close-poll-form">
+    <!-- 外側を押しても閉じない（作りかけが消える事故を防ぐ・12/11 社員さんの要望）。閉じるのは「閉じる」「キャンセル」だけ -->
+    <div class="theme-modal-backdrop" id="poll-form-modal-backdrop" data-action="stop">
       <div class="theme-modal" id="poll-form-modal" data-action="stop" style="width:620px;">
         <div class="theme-modal-head">
           <h3 id="poll-form-modal-title">日程アンケートを作る</h3>
           <button class="icon-btn" type="button" data-action="close-poll-form">閉じる</button>
+        </div>
+        <div id="poll-f-draft-note" style="display:none; align-items:center; gap:10px; flex-wrap:wrap; font-size:12.5px; color:var(--text-muted); background:var(--surface-2, rgba(0,0,0,0.04)); border:1px solid var(--border); border-radius:10px; padding:8px 12px;">
+          <span>前回の作りかけを開きました。</span>
+          <button class="btn-text" type="button" data-action="poll-draft-clear" style="padding:0; font-size:12.5px;">白紙に戻す</button>
         </div>
         <div class="field">
           <label for="poll-f-title">タイトル</label>
@@ -1804,7 +1809,7 @@
     </div>
 
     <!-- ============ 日程アンケート：答える・結果 ============ -->
-    <div class="theme-modal-backdrop" id="poll-detail-modal-backdrop" data-action="close-poll-detail">
+    <div class="theme-modal-backdrop" id="poll-detail-modal-backdrop" data-action="stop">
       <div class="theme-modal" id="poll-detail-modal" data-action="stop" style="width:760px;">
         <div class="theme-modal-head">
           <h3 id="poll-d-title">アンケート</h3>
@@ -2380,7 +2385,7 @@
       </div>
     </div>
 
-    <div class="theme-modal-backdrop" id="wf-detail-modal-backdrop" data-action="close-wf-detail-panel">
+    <div class="theme-modal-backdrop" id="wf-detail-modal-backdrop" data-action="stop">
       <div class="theme-modal" id="wf-detail-modal" data-action="stop" style="width:560px; max-height:85vh; overflow-y:auto;">
         <div class="theme-modal-head">
           <h3 id="wf-detail-title">申請内容</h3>
@@ -2416,7 +2421,7 @@
       </div>
     </div>
 
-    <div class="theme-modal-backdrop" id="wf-resubmit-modal-backdrop" data-action="close-wf-resubmit-panel">
+    <div class="theme-modal-backdrop" id="wf-resubmit-modal-backdrop" data-action="stop">
       <div class="theme-modal" id="wf-resubmit-modal" data-action="stop" style="width:520px; max-height:85vh; overflow-y:auto;">
         <div class="theme-modal-head">
           <h3>再申請</h3>
@@ -3762,7 +3767,7 @@
      （中に置くと、screen-portal以外の画面を表示中はscreen-portal自体がdisplay:noneに
      なり、その子孫であるこのモーダルも一緒に非表示のままになってしまい、
      「ボタンを押しても何も起こらない＝固まったように見える」不具合になる）。 -->
-<div class="theme-modal-backdrop" id="approver-picker-modal-backdrop" data-action="close-approver-picker">
+<div class="theme-modal-backdrop" id="approver-picker-modal-backdrop" data-action="stop">
   <div class="theme-modal" data-action="stop" style="width:360px;">
     <div class="theme-modal-head">
       <h3 id="approver-picker-title">人を選択</h3>
@@ -13793,6 +13798,9 @@
     for (var h = 7; h <= 22; h++) opts += '<option value="' + (h * 60) + '">' + h + ':00</option>';
     from.innerHTML = opts; to.innerHTML = opts;
     from.value = '540'; to.value = '1020';
+    var gDate = document.getElementById('poll-g-date'); if (gDate) gDate.value = '';
+    var gLen = document.getElementById('poll-g-len'); if (gLen) gLen.value = '60';
+    var gLunch = document.getElementById('poll-g-lunch'); if (gLunch) gLunch.checked = true;
     document.getElementById('poll-g-msg').textContent = '';
     var box = document.getElementById('poll-g-box'); if (box) box.open = false;
     pollGridRenderDates();
@@ -13911,7 +13919,9 @@
   }
 
   /* ---- 作る・設定を変える ---- */
-  function openPollForm(existing) {
+  var pollFormSession = 0;
+  function openPollForm(existing, skipDraft) {
+    pollFormSession++;
     editingPollId = existing ? existing.poll.id : null;
     var titleEl = document.getElementById('poll-form-modal-title');
     if (titleEl) titleEl.textContent = existing ? '設定を変える' : '日程アンケートを作る';
@@ -13937,9 +13947,122 @@
     renderPollMemberPicker();
     updatePollCandsPreview();
     pollGridInit();
+    var draftNote = document.getElementById('poll-f-draft-note');
+    if (draftNote) draftNote.style.display = 'none';
+    if (!existing && !skipDraft && pollDraftApply()) {
+      if (draftNote) draftNote.style.display = 'flex';
+      renderPollMemberPicker();
+      updatePollCandsPreview();
+    }
     var backdrop = document.getElementById('poll-form-modal-backdrop');
     if (backdrop) backdrop.classList.add('is-open');
   }
+
+  /* ---- 作りかけの下書き（新しく作る時だけ・この端末に人ごとに残す）----
+   * 閉じる・別の画面へ行く・再読み込みしても、次に「新しく作る」を開くと続きから出る。
+   * 保存できたら消える。「白紙に戻す」でも消える。設定を変える（既存の編集）は対象外。 */
+  function pollDraftKey() {
+    /* 本人が分かるまでは残さない・読まない（別の人に作りかけが出ないように） */
+    return (currentUser && currentUser._id) ? ('efp.pollDraft.' + currentUser._id) : null;
+  }
+  function pollDraftCollect() {
+    var v = function (id) { var el = document.getElementById(id); return el ? el.value : ''; };
+    var c = function (id) { var el = document.getElementById(id); return el ? !!el.checked : false; };
+    return {
+      title: v('poll-f-title'), note: v('poll-f-note'),
+      askAttend: c('poll-f-ask-attend'), askDates: c('poll-f-ask-dates'),
+      cands: v('poll-f-cands'), due: v('poll-f-due'),
+      partner: v('poll-f-partner'), reply: v('poll-f-reply'),
+      memberIds: pollFormMemberIds.slice(),
+      grid: {
+        dates: pollGridDates.slice(),
+        pending: v('poll-g-date'),
+        from: v('poll-g-from'), to: v('poll-g-to'), len: v('poll-g-len'),
+        lunch: c('poll-g-lunch'),
+        open: !!(document.getElementById('poll-g-box') || {}).open
+      }
+    };
+  }
+  function pollDraftIsEmpty(d) {
+    return !d.title.trim() && !d.note.trim() && !d.cands.trim() && !d.due && !d.partner.trim() &&
+      d.reply === POLL_DEFAULT_REPLY_TEMPLATE && d.askAttend && d.askDates && !d.memberIds.length &&
+      !d.grid.dates.length && !d.grid.pending &&
+      (d.grid.from === '' || d.grid.from === '540') && (d.grid.to === '' || d.grid.to === '1020') &&
+      (d.grid.len === '' || d.grid.len === '60') && d.grid.lunch;
+  }
+  function pollDraftSave() {
+    var backdrop = document.getElementById('poll-form-modal-backdrop');
+    if (editingPollId || !backdrop || !backdrop.classList.contains('is-open')) return;
+    var key = pollDraftKey();
+    if (!key) return;
+    var d = pollDraftCollect();
+    try {
+      if (pollDraftIsEmpty(d)) window.localStorage.removeItem(key);
+      else window.localStorage.setItem(key, JSON.stringify(d));
+    } catch (e) { /* 残せなくても作成は続ける（容量超過・保存の禁止など） */ }
+  }
+  function pollDraftRaw() {
+    var key = pollDraftKey();
+    if (!key) return null;
+    try { return window.localStorage.getItem(key); } catch (e) { return null; }
+  }
+  /* 消せなかった時（保存の禁止など）に古い作りかけが戻らないよう、消した中身を覚えておく */
+  var pollDraftDiscarded = null;
+  function pollDraftClear() {
+    var key = pollDraftKey();
+    if (!key) return;
+    var raw = pollDraftRaw();
+    try { window.localStorage.removeItem(key); } catch (e) { /* 何もしない */ }
+    if (pollDraftRaw() !== null) pollDraftDiscarded = raw;
+  }
+  function pollDraftApply() {
+    var d = null;
+    var raw = pollDraftRaw();
+    if (raw !== null && raw === pollDraftDiscarded) return false;
+    try { d = JSON.parse(raw || 'null'); } catch (e) { d = null; }
+    if (!d || typeof d !== 'object' || Array.isArray(d)) return false;
+    var str = function (x) { return typeof x === 'string' ? x : ''; };
+    var set = function (id, val) { var el = document.getElementById(id); if (el && typeof val === 'string') el.value = val; };
+    set('poll-f-title', d.title); set('poll-f-note', d.note); set('poll-f-cands', d.cands);
+    set('poll-f-due', d.due); set('poll-f-partner', d.partner); set('poll-f-reply', d.reply);
+    if (typeof d.askAttend === 'boolean') document.getElementById('poll-f-ask-attend').checked = d.askAttend;
+    if (typeof d.askDates === 'boolean') document.getElementById('poll-f-ask-dates').checked = d.askDates;
+    /* 社員一覧の読み込み前でも選んだ人を落とさない（いない人はサーバー側で除かれる） */
+    pollFormMemberIds = Array.isArray(d.memberIds) ? d.memberIds.filter(function (id) { return typeof id === 'string' && id; }) : [];
+    var g = (d.grid && typeof d.grid === 'object') ? d.grid : null;
+    if (g) {
+      pollGridDates = Array.isArray(g.dates) ? g.dates.filter(function (x) { return typeof x === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(x); }) : [];
+      ['from', 'to', 'len'].forEach(function (k) {
+        var el = document.getElementById('poll-g-' + k);
+        if (el && typeof g[k] === 'string' && Array.prototype.some.call(el.options, function (o) { return o.value === g[k]; })) el.value = g[k];
+      });
+      if (typeof g.lunch === 'boolean') document.getElementById('poll-g-lunch').checked = g.lunch;
+      if (typeof g.pending === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(g.pending)) document.getElementById('poll-g-date').value = g.pending;
+      var gbox = document.getElementById('poll-g-box'); if (gbox) gbox.open = !!g.open;
+      pollGridRenderDates();
+    }
+    var partnerDetails = document.getElementById('poll-f-partner-details');
+    if (partnerDetails) partnerDetails.open = !!(str(d.partner).trim() || (typeof d.reply === 'string' && d.reply !== POLL_DEFAULT_REPLY_TEMPLATE));
+    return true;
+  }
+  /* 保存中の開き直しの比べ用：表の開け閉め（見た目だけ）は比べない */
+  function pollDraftContent(raw) {
+    if (raw === null) return null;
+    try { var o = JSON.parse(raw); if (o && o.grid) delete o.grid.open; return JSON.stringify(o); } catch (e) { return raw; }
+  }
+  function pollDraftReset() {
+    if (!window.confirm('作りかけの内容を消して、白紙から作り直します。よろしいですか？')) return;
+    pollDraftClear();
+    openPollForm(null, true);
+  }
+  (function () {
+    var modal = document.getElementById('poll-form-modal');
+    if (!modal) return;
+    modal.addEventListener('input', pollDraftSave);
+    modal.addEventListener('change', pollDraftSave);
+    /* 答える人の選択はクリックで配列が変わるので、処理の後に残す */
+    modal.addEventListener('click', function () { setTimeout(pollDraftSave, 0); });
+  })();
 
   function closePollForm() {
     var backdrop = document.getElementById('poll-form-modal-backdrop');
@@ -13973,6 +14096,8 @@
     if (saveBtn) saveBtn.disabled = true;
     var isEdit = !!editingPollId;
     var targetId = editingPollId;
+    var sentSession = pollFormSession;
+    var sentDraft = isEdit ? null : pollDraftContent(JSON.stringify(pollDraftCollect()));
     var url = isEdit ? ('/api/polls/' + encodeURIComponent(editingPollId)) : '/api/polls';
     fetch(url, {
       method: isEdit ? 'PUT' : 'POST',
@@ -13986,7 +14111,13 @@
         if (errEl) { errEl.textContent = '保存に失敗しました。時間をおいて再度お試しください。'; errEl.style.display = 'block'; }
         return;
       }
-      closePollForm();
+      /* 保存の通信中に閉じて開き直していても、送った時のままの作りかけなら消して閉じる。
+       * 開き直して別の内容を書き始めていたら、その下書きと画面は残す。 */
+      var formOpenNow = document.getElementById('poll-form-modal-backdrop').classList.contains('is-open');
+      var nowDraft = pollDraftContent((formOpenNow && !editingPollId) ? JSON.stringify(pollDraftCollect()) : pollDraftRaw());
+      var sameDraft = !isEdit && (nowDraft === sentDraft || nowDraft === null);
+      if (sameDraft) pollDraftClear();
+      if (sentSession === pollFormSession || (sameDraft && !editingPollId)) closePollForm();
       loadPolls();
       if (isEdit) openPollDetail(targetId);
       var saveNotice = isEdit ? pollGoogleSyncNotice(res.data, 'owner') : '';
@@ -14675,6 +14806,7 @@
     else if (action === 'open-task-detail') { openTaskDetail(el.dataset.id); }
     else if (action === 'open-poll-form') { openPollForm(null); }
     else if (action === 'close-poll-form') { closePollForm(); }
+    else if (action === 'poll-draft-clear') { pollDraftReset(); }
     else if (action === 'save-poll-form') { savePollForm(); }
     else if (action === 'delete-poll-from-form') { deletePollFromForm(); }
     else if (action === 'poll-member-group-toggle') { togglePollMemberGroup(el.dataset.group, el.dataset.checked === '1'); }
