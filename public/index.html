@@ -397,6 +397,150 @@
   /* 帯の分だけ、同じ週の全マスの上部に揃えて空けておくスペース。 */
   .cal-row-spacer { flex-shrink: 0; }
 
+  /* ---- グループ週表示（縦＝社員か施設、横＝その週の7日） ---- */
+  .cal-head-right { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; justify-content: flex-end; }
+  .cal-group-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 12px 20px; border-bottom: 1px solid var(--border); }
+  .cal-group-bar-label { flex-shrink: 0; white-space: nowrap; font-size: 11px; font-weight: 700; color: var(--text-muted); margin-right: 4px; letter-spacing: 0.04em; }
+  .cal-group-chip { font-size: 11.5px; font-weight: 600; padding: 5px 12px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: var(--text-muted); cursor: pointer; font-family: inherit; transition: background .12s, color .12s; }
+  .cal-group-chip:hover { background: var(--surface-sunken); color: var(--text); }
+  .cal-group-chip.is-active { background: var(--accent-solid-bg); border-color: var(--accent-solid-bg); color: var(--accent-solid-text); }
+  .cal-group-chip.is-facility { border-style: dashed; }
+  .cal-group-chip.is-facility.is-active { border-style: solid; }
+  .cal-gw-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .cal-gw { --gw-today: color-mix(in srgb, var(--accent-soft) 50%, var(--surface)); --gw-today-line: color-mix(in srgb, var(--accent) 38%, var(--surface)); --gw-sat: color-mix(in srgb, var(--sat) 3%, var(--surface)); --gw-sun: color-mix(in srgb, var(--sun) 4%, var(--surface)); border-collapse: separate; border-spacing: 0; width: 100%; min-width: 980px; table-layout: fixed; }
+  .cal-gw col.gw-name-col { width: 188px; }
+  .cal-gw th, .cal-gw td { border-bottom: 1px solid var(--border); border-left: 1px solid var(--border-soft); vertical-align: top; }
+  .cal-gw tbody tr:last-child th, .cal-gw tbody tr:last-child td { border-bottom: none; }
+  .cal-gw thead th { background: var(--surface-alt); padding: 7px 6px 6px; text-align: center; font-weight: 700; color: var(--text-muted); line-height: 20px; white-space: nowrap; }
+  .cal-gw thead th.is-sat { background: color-mix(in srgb, var(--sat) 4%, var(--surface-alt)); }
+  .cal-gw thead th.is-sun, .cal-gw thead th.is-holiday { background: color-mix(in srgb, var(--sun) 5%, var(--surface-alt)); }
+  .cal-gw thead th.is-today { background: color-mix(in srgb, var(--accent-soft) 70%, var(--surface-alt)); box-shadow: inset 1px 0 0 var(--gw-today-line), inset -1px 0 0 var(--gw-today-line); }
+  .gw-dh-date { font-size: 13px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; letter-spacing: 0.01em; }
+  .gw-dh-dow { font-size: 10.5px; font-weight: 600; margin-left: 4px; color: var(--text-muted); }
+  .gw-dh.is-sat .gw-dh-date, .gw-dh.is-sat .gw-dh-dow { color: var(--sat); }
+  .gw-dh.is-sun .gw-dh-date, .gw-dh.is-sun .gw-dh-dow, .gw-dh.is-holiday .gw-dh-date, .gw-dh.is-holiday .gw-dh-dow { color: var(--sun); }
+  .gw-dh-hol { display: block; margin-top: 1px; font-size: 9.5px; font-weight: 600; line-height: 1.3; color: var(--sun); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .gw-dh.is-today .gw-dh-date { display: inline-block; padding: 0 8px; border-radius: 999px; background: var(--accent-solid-bg); color: var(--accent-solid-text); }
+  .gw-dh.is-today .gw-dh-dow { color: var(--accent); }
+  .cal-gw .gw-name { position: sticky; left: 0; z-index: 2; background: var(--surface); text-align: left; padding: 7px 10px 6px 14px; border-left: none; border-right: 1px solid var(--border); box-sizing: border-box; transition: background .12s; }
+  .cal-gw thead .gw-name { z-index: 3; background: var(--surface-alt); font-size: 11px; font-weight: 600; color: var(--text-muted); vertical-align: middle; padding-top: 7px; padding-bottom: 6px; font-variant-numeric: tabular-nums; }
+  .gw-name-in { display: flex; align-items: baseline; gap: 8px; min-width: 0; line-height: 16px; }
+  .gw-name-main { flex: 0 1 auto; min-width: 0; font-size: 12.5px; font-weight: 700; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .gw-name-sub { flex: 1 1 0; min-width: 0; font-size: 10.5px; font-weight: 500; color: var(--text-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .gw-self-badge { display: inline-block; margin-left: 6px; font-size: 9.5px; font-weight: 700; line-height: 14px; padding: 0 6px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); vertical-align: 1px; }
+  .cal-gw tr.is-self .gw-name { box-shadow: inset 3px 0 0 var(--accent); }
+  .cal-gw tbody tr:hover .gw-name { background: var(--surface-alt); }
+  /* 予定の無いマスは30px。予定があるマスだけ伸び、下に「空いた所」を残す（押すと追加） */
+  .gw-cell { position: relative; height: 30px; padding: 4px; background: var(--surface); cursor: pointer; transition: background .12s; box-sizing: border-box; }
+  .gw-cell:not(:empty) { padding-bottom: 15px; }
+  .gw-cell.is-sat { background: var(--gw-sat); }
+  .gw-cell.is-sun, .gw-cell.is-holiday { background: var(--gw-sun); }
+  .gw-cell.is-today { background: var(--gw-today); box-shadow: inset 1px 0 0 var(--gw-today-line), inset -1px 0 0 var(--gw-today-line); }
+  .gw-cell:hover { background: color-mix(in srgb, var(--accent) 10%, var(--surface)); }
+  .gw-cell::after { content: '+'; position: absolute; right: 5px; bottom: 6px; width: 18px; height: 18px; border-radius: 5px; display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 700; line-height: 1; color: var(--accent); background: var(--surface); box-shadow: inset 0 0 0 1px var(--gw-today-line); opacity: 0; transition: opacity .12s; pointer-events: none; }
+  .gw-cell:not(:empty)::after { bottom: 1px; height: 13px; font-size: 11px; background: none; box-shadow: none; }
+  .gw-cell:hover::after { opacity: 1; }
+  @media (hover: none) { .gw-cell::after { display: none; } .gw-cell:not(:empty) { padding-bottom: 11px; } }
+  /* 予定の札：時刻（細め・灰）→ 種類（色の小札）→ 件名（一番濃い） */
+  .gw-ev { display: flex; flex-wrap: wrap; align-items: center; gap: 0 5px; width: 100%; min-height: 22px; box-sizing: border-box; padding: 2px 6px 2px 5px; margin: 0 0 2px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); box-shadow: 0 1px 1.5px var(--shadow); color: var(--text); font-family: inherit; font-size: 11px; line-height: 16px; text-align: left; cursor: pointer; transition: border-color .12s, background .12s; }
+  .gw-ev:last-child { margin-bottom: 0; }
+  .gw-ev:hover { border-color: var(--accent); background: var(--accent-soft); }
+  .gw-ev:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .gw-ev-head { display: flex; align-items: center; gap: 5px; flex: 0 1 auto; min-width: 0; max-width: 100%; }
+  .gw-ev-time { flex-shrink: 0; font-size: 10.5px; font-weight: 600; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+  .gw-ev-tag { flex: 0 1 auto; min-width: 0; max-width: 7.8em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 9.5px; font-weight: 700; padding: 0 5px; border-radius: 4px; line-height: 14px; }
+  .gw-ev-title { min-width: 0; max-width: 100%; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; letter-spacing: 0.01em; }
+  .gw-ev.is-allday { background: var(--accent-soft); border-color: transparent; box-shadow: none; }
+  .gw-ev.is-allday .gw-ev-time { color: var(--accent); font-weight: 700; }
+  .gw-ev.is-redacted { background: var(--surface-sunken); border-style: dashed; box-shadow: none; color: var(--text-muted); }
+  .gw-ev.is-redacted .gw-ev-title { font-weight: 500; }
+  .gw-empty { padding: 36px 20px; text-align: center; font-size: 12.5px; color: var(--text-faint); }
+  .gw-note { display: flex; flex-wrap: wrap; gap: 2px 16px; margin: 0; padding: 8px 20px; font-size: 11px; line-height: 1.65; color: var(--text-muted); border-bottom: 1px solid var(--border); }
+  .gw-note.is-error { color: var(--sun); }
+  @media (max-width: 600px) {
+    .cal-head { flex-wrap: wrap; gap: 10px; padding: 14px 14px; }
+    .cal-head-right { gap: 8px; justify-content: flex-start; }
+    .cal-group-bar { padding: 10px 14px; flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    .cal-group-chip { flex-shrink: 0; }
+    .cal-gw { min-width: 920px; }
+    .cal-gw col.gw-name-col { width: 104px; }
+    .cal-gw .gw-name { padding: 5px 6px 4px 10px; }
+    .gw-name-in { display: block; line-height: 15px; }
+    .gw-name-main { display: block; font-size: 12px; }
+    .gw-name-sub { display: block; font-size: 9.5px; line-height: 13px; }
+    .gw-cell { height: 38px; }
+    .gw-note { padding: 8px 14px; font-size: 10.5px; }
+  }
+
+  /* ---- 施設の選択（予定の登録画面） ---- */
+  .pe-fac-pill { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; line-height: 16px; font-weight: 600; padding: 5px 12px 5px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); color: var(--text-muted); cursor: pointer; font-family: inherit; transition: background .12s, color .12s, border-color .12s; }
+  .pe-fac-pill:hover { background: var(--surface-sunken); }
+  .pe-fac-pill .pe-fac-check { width: 12px; height: 12px; border-radius: 3.5px; border: 1.5px solid color-mix(in srgb, var(--text-faint) 55%, var(--border)); flex-shrink: 0; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; }
+  .pe-fac-pill.is-active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+  .pe-fac-pill.is-active .pe-fac-check { background: var(--accent-solid-bg); border-color: var(--accent-solid-bg); }
+  .pe-fac-pill.is-active .pe-fac-check::after { content: ''; width: 5px; height: 3px; border-left: 1.5px solid var(--accent-solid-text); border-bottom: 1.5px solid var(--accent-solid-text); transform: rotate(-45deg) translate(0.5px, -0.5px); }
+  .pe-fac-pill.is-disabled { cursor: default; }
+  .pe-fac-empty { margin: 0; font-size: 11.5px; color: var(--text-faint); }
+  .pe-fac-error { margin: 8px 0 0; padding: 9px 12px; border-radius: 10px; background: color-mix(in srgb, var(--sun) 9%, var(--surface)); color: var(--sun); font-size: 12px; line-height: 1.6; }
+  .pe-fb-btn { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; padding: 6px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--accent); cursor: pointer; font-family: inherit; }
+  .pe-fb-btn:hover { background: var(--accent-soft); border-color: var(--accent); }
+
+  /* ---- 空き時間の確認（縦＝人と施設、横＝8:00〜21:00の30分刻み） ---- */
+  .fb-modal { width: 900px; }
+  .fb-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: -8px; }
+  .fb-date { font-size: 14px; font-weight: 700; color: var(--text); min-width: 9.5em; text-align: center; font-variant-numeric: tabular-nums; }
+  .fb-legend { margin-left: auto; display: flex; align-items: center; gap: 14px; font-size: 11px; color: var(--text-muted); }
+  .fb-legend i { display: inline-block; width: 18px; height: 10px; border-radius: 5px; vertical-align: -1px; margin-right: 5px; }
+  .fb-legend i.is-free { background: var(--fb-free); }
+  .fb-legend i.is-busy { border-radius: 3px; background: var(--fb-busy); box-shadow: inset 3px 0 0 var(--accent); }
+  .fb-modal { --fb-free: color-mix(in srgb, var(--green) 38%, var(--surface)); --fb-busy: color-mix(in srgb, var(--accent) 13%, var(--surface)); }
+  .fb-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; border: 1px solid var(--border); border-radius: 12px; margin-top: -8px; }
+  .fb-grid { display: grid; grid-template-columns: 136px repeat(26, minmax(24px, 1fr)); min-width: 760px; position: relative; }
+  .fb-corner, .fb-hour { background: var(--surface-alt); font-size: 11px; font-weight: 600; line-height: 16px; color: var(--text-muted); padding: 6px 0 5px 5px; border-bottom: 1px solid var(--border); font-variant-numeric: tabular-nums; }
+  .fb-hour { border-left: 1px solid var(--border); }
+  .fb-corner { position: sticky; left: 0; z-index: 3; border-right: 1px solid var(--border); }
+  .fb-name { position: sticky; left: 0; z-index: 3; background: var(--surface); padding: 0 10px 0 12px; border-bottom: 1px solid var(--border-soft); border-right: 1px solid var(--border); display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12px; font-weight: 700; color: var(--text); }
+  .fb-name span.fb-name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .fb-name.is-summary { background: var(--surface-alt); color: var(--text-muted); font-size: 11px; border-bottom-color: var(--border); }
+  .fb-name.is-facility { color: var(--text-muted); }
+  .fb-allday { flex-shrink: 0; font-size: 9.5px; font-weight: 700; line-height: 14px; padding: 0 6px; border-radius: 999px; background: var(--amber-soft); color: var(--amber-text); }
+  /* 目盛り：正時は実線、30分は点線 */
+  .fb-slot { min-height: 34px; border-bottom: 1px solid var(--border-soft); border-left: 1px dotted var(--border); background: var(--surface); }
+  .fb-slot.is-hour { border-left: 1px solid var(--border); }
+  .fb-slot.is-free { cursor: pointer; }
+  .fb-slot.is-free:hover { background: var(--accent-soft); box-shadow: inset 0 0 0 1.5px var(--accent); }
+  /* 全員の空き：マスを塗らず、つながった緑の帯で見せる（帯の両端だけ丸める） */
+  .fb-slot.is-summary { position: relative; min-height: 30px; background: var(--surface-alt); border-bottom-color: var(--border); }
+  .fb-slot.is-summary.is-free::before { content: ''; position: absolute; left: -1px; right: 0; top: 50%; height: 14px; margin-top: -7px; background: var(--fb-free); transition: background .12s; }
+  .fb-name.is-summary + .fb-slot.is-summary.is-free::before, .fb-slot.is-summary:not(.is-free) + .fb-slot.is-summary.is-free::before { left: 3px; border-top-left-radius: 7px; border-bottom-left-radius: 7px; }
+  .fb-slot.is-summary.is-free:has(+ :not(.fb-slot.is-summary.is-free))::before, .fb-slot.is-summary.is-free:last-child::before { right: 3px; border-top-right-radius: 7px; border-bottom-right-radius: 7px; }
+  .fb-slot.is-summary.is-free:hover { background: var(--surface-alt); box-shadow: none; }
+  .fb-slot.is-summary.is-free:hover::before { background: var(--green); }
+  .fb-block { z-index: 1; pointer-events: none; margin: 5px 1px 5px 2px; border-radius: 5px; padding: 0 6px 0 8px; display: flex; align-items: center; overflow: hidden; white-space: nowrap; font-size: 11px; font-weight: 600; background: var(--fb-busy); color: var(--text); box-shadow: inset 3px 0 0 var(--accent); }
+  .fb-block.is-redacted { background: var(--surface-sunken); color: var(--text-muted); font-weight: 500; box-shadow: inset 3px 0 0 var(--border); }
+  .fb-block span { overflow: hidden; text-overflow: ellipsis; }
+  .fb-status { padding: 24px; text-align: center; font-size: 12px; color: var(--text-faint); }
+  @media (max-width: 600px) { .fb-grid { grid-template-columns: 116px repeat(26, 26px); } .fb-name { padding: 0 6px 0 10px; } .fb-legend { margin-left: 0; } }
+
+  /* ---- 施設の設定（管理者） ---- */
+  .fac-list { display: flex; flex-direction: column; margin-top: -8px; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: var(--surface); }
+  .fac-list .pe-fac-empty { padding: 14px; }
+  .fac-row { display: flex; align-items: center; gap: 6px; padding: 7px 8px 7px 8px; border-bottom: 1px solid var(--border-soft); }
+  .fac-row:last-child { border-bottom: none; }
+  .fac-row:focus-within { background: var(--surface-sunken); }
+  .fac-row input { flex: 1; min-width: 0; border: none; background: none; font: inherit; font-size: 13px; font-weight: 600; color: var(--text); padding: 5px 6px; border-radius: 6px; }
+  .fac-row input:focus { outline: 2px solid var(--accent); outline-offset: 0; background: var(--surface); }
+  .fac-icon-btn { width: 26px; height: 26px; flex-shrink: 0; border-radius: 7px; border: 1px solid var(--border); background: var(--surface); color: var(--text-muted); cursor: pointer; display: flex; align-items: center; justify-content: center; font-family: inherit; }
+  .fac-icon-btn:hover:not(:disabled) { background: var(--surface-sunken); color: var(--text); }
+  .fac-icon-btn:disabled { opacity: 0.35; cursor: default; }
+  .fac-del-btn { font-size: 11.5px; font-weight: 600; color: var(--sun); background: none; border: none; border-radius: 6px; cursor: pointer; padding: 5px 8px; margin-left: 4px; font-family: inherit; }
+  .fac-del-btn:hover { background: color-mix(in srgb, var(--sun) 9%, var(--surface)); }
+  .fac-add { display: flex; gap: 8px; }
+  .fac-add input { flex: 1; min-width: 0; box-sizing: border-box; padding: 10px 13px; font: inherit; font-size: 13.5px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); color: var(--text); outline: none; }
+  .fac-add input:focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .fac-add .btn-primary { padding: 10px 22px; flex-shrink: 0; }
+  .fac-msg { margin: -10px 0 0; font-size: 12px; color: var(--sun); }
+
   .cal-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
   .cal-toolbar-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
   .cal-legend { display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 600; color: var(--text-muted); }
@@ -585,6 +729,12 @@
   /* 2026-12-11 申請一覧の列の幅を、見出しの右端をドラッグして変えられる（小さいパソコン向け）。
    * 一度動かすと列の幅を固定し、表が枠より広くなったら横にずらして見る。ダブルクリックで元に戻す。 */
   .props-table.is-col-resizable th { position: relative; }
+  .cal-gw.is-col-resizable thead th:not(.gw-name) { position: relative; }
+  .cal-gw .col-resizer { position: absolute; top: 0; right: -5px; width: 10px; height: 100%; cursor: col-resize; z-index: 3; touch-action: none; }
+  .cal-gw .col-resizer::after { content: ''; position: absolute; left: 4px; top: 25%; height: 50%; width: 2px; border-radius: 1px; background: var(--border); opacity: 0; transition: opacity .15s; }
+  .cal-gw thead tr:hover .col-resizer::after { opacity: 1; }
+  .cal-gw .col-resizer:hover::after, .cal-gw .col-resizer.is-dragging::after { background: var(--accent, #2b6cb0); top: 0; height: 100%; opacity: 1; }
+  .cal-gw.is-col-resized { min-width: 0; }
   .props-table .col-resizer { position: absolute; top: 0; right: -5px; width: 10px; height: 100%; cursor: col-resize; z-index: 2; touch-action: none; }
   .props-table .col-resizer::after { content: ''; position: absolute; left: 4px; top: 25%; height: 50%; width: 2px; border-radius: 1px; background: var(--border); }
   .props-table .col-resizer:hover::after, .props-table .col-resizer.is-dragging::after { background: var(--accent, #2b6cb0); top: 0; height: 100%; }
@@ -1038,21 +1188,25 @@
             <span class="cal-title" id="cal-title">---</span>
             <button class="cal-nav-btn" type="button" data-action="cal-next-month"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg></button>
           </div>
-          <div style="display:flex; align-items:center; gap:14px;">
+          <div class="cal-head-right">
             <div class="cal-view-mode-group" id="cal-view-mode-group">
               <button type="button" class="cal-view-mode-btn" data-action="cal-set-view-mode" data-mode="day">日</button>
               <button type="button" class="cal-view-mode-btn" data-action="cal-set-view-mode" data-mode="week">週</button>
               <button type="button" class="cal-view-mode-btn" data-action="cal-set-view-mode" data-mode="month">月</button>
+              <button type="button" class="cal-view-mode-btn" data-action="cal-set-view-mode" data-mode="group">グループ</button>
             </div>
+            <button class="btn-text" type="button" id="cal-facility-settings-btn" data-action="open-facility-settings" style="font-size:11px; display:none;">施設の設定</button>
             <span class="cal-badge" id="cal-connected-badge">連携中</span>
             <a class="btn-text" href="/api/auth/google/start" id="cal-self-connect-link" style="font-size:11px; display:none; text-decoration:none;">Googleカレンダーと連携する</a>
             <button class="btn-text" type="button" data-action="cal-disconnect" id="cal-disconnect-btn" style="font-size:11px;">連携を解除</button>
           </div>
         </div>
+        <div class="cal-group-bar" id="cal-group-bar" style="display:none;"></div>
         <div class="cal-grid" id="cal-dow-row">
           <div class="cal-dow is-sun">日</div><div class="cal-dow">月</div><div class="cal-dow">火</div><div class="cal-dow">水</div><div class="cal-dow">木</div><div class="cal-dow">金</div><div class="cal-dow is-sat">土</div>
         </div>
         <div class="cal-grid" id="cal-days-grid"></div>
+        <div id="cal-group-wrap" style="display:none;"></div>
       </div>
 
       <div class="poll-subsec">
@@ -1276,6 +1430,9 @@
           </div>
         </div>
         <p id="pe-time-hint" style="font-size:11px; color:var(--text-faint); margin:-8px 0 10px;">時間を指定しない場合は「--」のままで登録できます（カレンダー上に時刻は表示されません）。</p>
+        <div id="pe-fb-row" style="margin:-4px 0 12px;">
+          <button type="button" class="pe-fb-btn" data-action="open-freebusy"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>空き時間を確認</button>
+        </div>
         <div class="field">
           <label for="pe-location">場所</label>
           <input id="pe-location" type="text" placeholder="任意（候補から選択、または自由に入力）" list="pe-location-options">
@@ -1285,6 +1442,11 @@
             <option value="宇都宮会議室"></option>
           </datalist>
           <div id="pe-location-links" style="display:none; margin-top:4px; font-size:12px;"></div>
+        </div>
+        <div id="pe-facility-wrap" style="margin:0 0 14px;">
+          <div class="theme-swatch-group-label">施設</div>
+          <div id="pe-facility-picker" style="display:flex; flex-wrap:wrap; gap:6px; margin:4px 0 0;"></div>
+          <p id="pe-facility-error" class="pe-fac-error" style="display:none;"></p>
         </div>
         <div class="field">
           <label for="pe-memo">メモ</label>
@@ -1323,6 +1485,41 @@
             <button class="btn-primary" type="button" id="pe-save-btn" data-action="save-portal-event">保存</button>
           </div>
         </div>
+      </div>
+    </div>
+
+    <!-- 空き時間の確認：予定の登録画面から開く。縦＝自分＋参加者＋施設、横＝8:00〜21:00の30分刻み -->
+    <div class="theme-modal-backdrop" id="fb-modal-backdrop" data-action="close-freebusy">
+      <div class="theme-modal fb-modal" data-action="stop">
+        <div class="theme-modal-head">
+          <h3>空き時間を確認</h3>
+          <button class="icon-btn" type="button" data-action="close-freebusy">閉じる</button>
+        </div>
+        <p class="theme-modal-hint">空いているマスを押すと、その時刻を予定に入れて戻ります（長さは今の予定のまま・未設定なら1時間）。</p>
+        <div class="fb-toolbar">
+          <button class="cal-nav-btn" type="button" data-action="fb-shift" data-delta="-1" aria-label="前の日"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></button>
+          <span class="fb-date" id="fb-date-label"></span>
+          <button class="cal-nav-btn" type="button" data-action="fb-shift" data-delta="1" aria-label="次の日"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg></button>
+          <span class="fb-legend"><span><i class="is-free"></i>全員あき</span><span><i class="is-busy"></i>予定あり</span></span>
+        </div>
+        <div class="fb-scroll"><div class="fb-grid" id="fb-grid"></div></div>
+      </div>
+    </div>
+
+    <!-- 施設の設定（管理者だけ）：追加・名前の変更・並べ替え・削除 -->
+    <div class="theme-modal-backdrop" id="facility-modal-backdrop" data-action="close-facility-settings">
+      <div class="theme-modal" data-action="stop" style="width:420px;">
+        <div class="theme-modal-head">
+          <h3>施設の設定</h3>
+          <button class="icon-btn" type="button" data-action="close-facility-settings">閉じる</button>
+        </div>
+        <p class="theme-modal-hint">会議室や社用車など、予定で予約する物を登録します。ここに並べた順で表示されます。名前は欄を直すとそのまま保存されます。</p>
+        <div class="fac-list" id="facility-list"></div>
+        <div class="fac-add">
+          <input id="facility-new-name" type="text" placeholder="例：本社会議室" maxlength="40">
+          <button class="btn-primary" type="button" data-action="facility-add">追加</button>
+        </div>
+        <p class="fac-msg" id="facility-msg" style="display:none;"></p>
       </div>
     </div>
 
@@ -3730,7 +3927,7 @@
    * その月の中の最後に見ていた日を保持しておく）。calViewModeは個人ごとに
    * 保存し、次回アクセス時も同じ表示モードを復元する。 */
   var calFocusDate = null;
-  var calViewMode = null; // 'day' | 'week' | 'month'
+  var calViewMode = null; // 'day' | 'week' | 'month' | 'group'（グループ週表示＝週と同じ7日を人ごとに並べる）
   var portalEventsData = [];
   var CAL_WEEKDAY_NAMES_JA = ['日', '月', '火', '水', '木', '金', '土'];
 
@@ -3765,7 +3962,7 @@
   function calCurrentRangeIso() {
     calEnsureState();
     if (calViewMode === 'day') return calDayRangeIso(calFocusDate);
-    if (calViewMode === 'week') return calWeekRangeIso(calFocusDate);
+    if (calViewMode === 'week' || calViewMode === 'group') return calWeekRangeIso(calFocusDate);
     return calMonthRangeIso(calFocusDate.getFullYear(), calFocusDate.getMonth());
   }
   /* 表示モードに応じて、カレンダーに描画する日付（Dateオブジェクト）の配列を返す。
@@ -3775,7 +3972,7 @@
     if (calViewMode === 'day') {
       return [new Date(calFocusDate.getFullYear(), calFocusDate.getMonth(), calFocusDate.getDate())];
     }
-    if (calViewMode === 'week') {
+    if (calViewMode === 'week' || calViewMode === 'group') {
       var start = calStartOfWeek(calFocusDate);
       var days = [];
       for (var i = 0; i < 7; i++) days.push(new Date(start.getFullYear(), start.getMonth(), start.getDate() + i));
@@ -3791,7 +3988,7 @@
     if (calViewMode === 'day') {
       return calFocusDate.getFullYear() + '年' + (calFocusDate.getMonth() + 1) + '月' + calFocusDate.getDate() + '日（' + CAL_WEEKDAY_NAMES_JA[calFocusDate.getDay()] + '）';
     }
-    if (calViewMode === 'week') {
+    if (calViewMode === 'week' || calViewMode === 'group') {
       var start = calStartOfWeek(calFocusDate);
       var end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 6);
       if (start.getFullYear() === end.getFullYear() && start.getMonth() === end.getMonth()) {
@@ -3809,11 +4006,30 @@
     document.querySelectorAll('.cal-view-mode-btn').forEach(function (btn) {
       btn.classList.toggle('is-active', btn.dataset.mode === calViewMode);
     });
+    var isGroup = calViewMode === 'group';
     var dowRow = document.getElementById('cal-dow-row');
-    if (dowRow) dowRow.style.display = (calViewMode === 'day') ? 'none' : '';
+    if (dowRow) dowRow.style.display = (calViewMode === 'day' || isGroup) ? 'none' : '';
+    /* グループ週表示の時は、日・週・月のマス目の代わりに人ごとの表を出す */
+    var daysGrid = document.getElementById('cal-days-grid');
+    if (daysGrid) daysGrid.style.display = isGroup ? 'none' : '';
+    var groupBar = document.getElementById('cal-group-bar');
+    if (groupBar) groupBar.style.display = isGroup ? 'flex' : 'none';
+    var groupWrap = document.getElementById('cal-group-wrap');
+    if (groupWrap) groupWrap.style.display = isGroup ? 'block' : 'none';
+    /* 連携の状態の表示はGoogleの予定を出す日・週・月だけのもの（グループでは隠す。戻すと renderCalendar が出し直す） */
+    var badgeEl = document.getElementById('cal-connected-badge');
+    if (badgeEl) badgeEl.style.display = isGroup ? 'none' : '';
+    if (isGroup) {
+      ['cal-disconnect-btn', 'cal-self-connect-link'].forEach(function (bid) {
+        var b = document.getElementById(bid);
+        if (b) b.style.display = 'none';
+      });
+    }
+    var facBtn = document.getElementById('cal-facility-settings-btn');
+    if (facBtn) facBtn.style.display = calIsAdmin() ? '' : 'none';
   }
   function calSetViewMode(mode) {
-    if (mode !== 'day' && mode !== 'week' && mode !== 'month') return;
+    if (mode !== 'day' && mode !== 'week' && mode !== 'month' && mode !== 'group') return;
     calEnsureState();
     if (calViewMode === mode) return;
     calViewMode = mode;
@@ -3826,7 +4042,7 @@
     calEnsureState();
     if (calViewMode === 'day') {
       calFocusDate = new Date(calFocusDate.getFullYear(), calFocusDate.getMonth(), calFocusDate.getDate() + delta);
-    } else if (calViewMode === 'week') {
+    } else if (calViewMode === 'week' || calViewMode === 'group') {
       calFocusDate = new Date(calFocusDate.getFullYear(), calFocusDate.getMonth(), calFocusDate.getDate() + delta * 7);
     } else {
       calFocusDate = new Date(calFocusDate.getFullYear(), calFocusDate.getMonth() + delta, 1);
@@ -4458,6 +4674,8 @@
 
   function loadGoogleCalendar() {
     calEnsureState();
+    /* グループ週表示は、ポータルの予定（選んだ人たち・施設）だけで表を作る */
+    if (calViewMode === 'group') return loadCalendarGroup();
     var range = calCurrentRangeIso();
     /* 連携が外れた同僚は自動的に対象から外す（設定自体は保持する） */
     var watchIds = getCalWatchIds().filter(function (id) {
@@ -4999,6 +5217,8 @@
     updatePeTimeRowVisibility();
     renderParticipantCheckboxes(currentUser ? [currentUser._id] : []);
     setParticipantCheckboxesDisabled(false);
+    peInitFacilities([], false);
+    document.getElementById('pe-fb-row').style.display = '';
     document.getElementById('pe-group-buttons').style.display = 'flex';
     document.getElementById('pe-delete-btn').textContent = '削除';
     document.getElementById('pe-delete-btn').style.display = 'none';
@@ -5070,6 +5290,8 @@
     updatePeTimeRowVisibility();
     renderParticipantCheckboxes((ev.participants || []).map(function (p) { return p.id; }));
     setParticipantCheckboxesDisabled(!isCreator);
+    peInitFacilities(ev.facilityIds || [], !isCreator);
+    document.getElementById('pe-fb-row').style.display = isCreator ? '' : 'none';
     document.getElementById('pe-group-buttons').style.display = isCreator ? 'flex' : 'none';
     /* 既存の予定を編集するときは、必ずその日だけの単発更新になる
      * （期間指定・毎週登録は新規作成のときだけ選べる）。 */
@@ -5121,8 +5343,10 @@
       memo: document.getElementById('pe-memo').value.trim(),
       isPrivate: document.getElementById('pe-private').checked,
       tag: peSelectedTag || null,
-      participantIds: participantIds
+      participantIds: participantIds,
+      facilityIds: peSelectedFacilityIds.filter(function (fid) { return !!facilityById(fid); })
     };
+    peShowFacilityError(null);
     /* 期間指定（連日）・毎週（曜日指定）での一括登録は、新規作成のときだけ使える。
      * 終了条件は「終了日」「回数」「月まで」の3通りから選べる。 */
     if (!peModalEventId) {
@@ -5192,6 +5416,10 @@
     }).catch(function (err) {
       /* 保存に失敗した場合はモーダルを開いたままにして再試行できるようにする */
       if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = origSaveLabel; }
+      if (err && err.peErrBody && err.peErrBody.error === 'facility_conflict') {
+        peShowFacilityError(facilityConflictMessage(err.peErrBody.conflicts || [], date));
+        return;
+      }
       if (err && err.peErrBody && err.peErrBody.error === 'too_many_occurrences') {
         window.alert('指定された終了条件・曜日の組み合わせだと、登録される予定の件数が多すぎます（最大' + (err.peErrBody.maxCount || PE_REPEAT_MAX_COUNT) + '件まで）。期間を短くするか、回数を減らすか、曜日を絞ってください。');
       }
@@ -5217,6 +5445,520 @@
       loadGoogleCalendar();
     }).catch(function () { /* best-effort */ });
   }
+
+  /* ==== スケジュール：グループ週表示・空き時間の確認・施設の予約 ====
+   * 使い方はサイボウズOfficeのスケジュールと同じ（グループ週表示・空き時間・施設予約）、
+   * 見た目はこのポータルの部品と色（CSS変数）に合わせる。 */
+  var facilitiesData = [];
+  var facilitiesLoaded = false;
+  var peSelectedFacilityIds = [];
+
+  function calIsAdmin() { return !!(currentUser && currentUser.role === '管理者'); }
+
+  function loadFacilities() {
+    return fetch('/api/facilities').then(function (r) {
+      if (!r.ok) throw new Error('fetch_failed');
+      return r.json();
+    }).then(function (rows) {
+      facilitiesData = Array.isArray(rows) ? rows : [];
+      facilitiesLoaded = true;
+    }).catch(function () { /* 読めない時は前のままにする */ });
+  }
+  function facilityById(id) { return facilitiesData.filter(function (f) { return f.id === id; })[0] || null; }
+
+  /* ---- 予定の登録画面の施設欄 ---- */
+  function peInitFacilities(ids, readOnly) {
+    peSelectedFacilityIds = (ids || []).slice();
+    peShowFacilityError(null);
+    renderFacilityPicker(readOnly);
+    /* 最新の施設一覧を取り直してから描き直す（他の人が追加した直後でも出るように） */
+    loadFacilities().then(function () { renderFacilityPicker(peModalReadOnly); });
+  }
+  function renderFacilityPicker(readOnly) {
+    var box = document.getElementById('pe-facility-picker');
+    if (!box) return;
+    if (!facilitiesData.length) {
+      box.innerHTML = '<p class="pe-fac-empty">' + (facilitiesLoaded ? '施設はまだありません（管理者が施設の設定から追加します）' : '読み込み中…') + '</p>';
+      return;
+    }
+    var list = readOnly ? facilitiesData.filter(function (f) { return peSelectedFacilityIds.indexOf(f.id) !== -1; }) : facilitiesData;
+    if (!list.length) { box.innerHTML = '<p class="pe-fac-empty">使う施設はありません</p>'; return; }
+    box.innerHTML = list.map(function (f) {
+      var on = peSelectedFacilityIds.indexOf(f.id) !== -1;
+      return '<button type="button" class="pe-fac-pill' + (on ? ' is-active' : '') + (readOnly ? ' is-disabled' : '') + '"' +
+        (readOnly ? ' disabled' : ' data-action="toggle-pe-facility" data-id="' + esc(f.id) + '"') + ' aria-pressed="' + (on ? 'true' : 'false') + '">' +
+        '<span class="pe-fac-check"></span>' + esc(f.name) + '</button>';
+    }).join('');
+  }
+  function togglePeFacility(id) {
+    if (peModalReadOnly || !id) return;
+    var i = peSelectedFacilityIds.indexOf(id);
+    if (i === -1) peSelectedFacilityIds.push(id); else peSelectedFacilityIds.splice(i, 1);
+    peShowFacilityError(null);
+    renderFacilityPicker(false);
+  }
+  function peShowFacilityError(msg) {
+    var el = document.getElementById('pe-facility-error');
+    if (!el) return;
+    if (!msg) { el.style.display = 'none'; el.innerHTML = ''; return; }
+    el.innerHTML = msg;
+    el.style.display = 'block';
+    if (el.scrollIntoView) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
+  function calShortDateLabel(ymd) {
+    var d = calParseDateOnly(ymd);
+    return (d.getMonth() + 1) + '/' + d.getDate() + '（' + CAL_WEEKDAY_NAMES_JA[d.getDay()] + '）';
+  }
+  /* 409 facility_conflict の中身を、読んで分かる文（HTML）にする */
+  function facilityConflictMessage(conflicts, formDate) {
+    if (!conflicts.length) return esc('選んだ施設は、その時間に別の予定で使われています。');
+    var lines = conflicts.slice(0, 5).map(function (c) {
+      var when = c.allDay ? '終日' : ((c.startTime || '') + '〜' + (c.endTime || ''));
+      var datePart = (c.eventDate && c.eventDate !== formDate) ? calShortDateLabel(c.eventDate) + ' ' : '';
+      return esc((c.facilityName || '施設') + ' は ' + datePart + when + ' に' +
+        (c.creatorName ? c.creatorName + 'さん' : '別の方') + 'の予定（' + (c.title || '予定あり') + '）で使われています。');
+    });
+    if (conflicts.length > 5) lines.push(esc('ほか ' + (conflicts.length - 5) + ' 件も重なっています。'));
+    lines.push('<span style="color:var(--text-muted);">' + esc('時間か施設を変えてから保存してください。') + '</span>');
+    return lines.join('<br>');
+  }
+
+  /* ---- グループ週表示 ---- */
+  var CAL_GROUP_STORAGE_KEY = 'portalCalGroupKey';
+  var calGroupKey = null;
+  var calGroupReqSeq = 0;
+
+  function calGroupOptions() {
+    var opts = PARTICIPANT_GROUPS.map(function (g) { return { key: g.key, label: g.label, match: g.match }; });
+    (customParticipantGroups || []).forEach(function (g) {
+      if (!g || !g.id) return;
+      var ids = Array.isArray(g.memberIds) ? g.memberIds : [];
+      opts.push({ key: 'custom:' + g.id, label: g.label || 'グループ', match: function (u) { return ids.indexOf(u._id) !== -1; } });
+    });
+    opts.push({ key: 'facility', label: '施設', isFacility: true });
+    return opts;
+  }
+  /* 初期値：本人の部署に合うグループ、無ければ全社 */
+  function calDefaultGroupKey() {
+    var dept = String((currentUser && currentUser.department) || '');
+    if (dept.indexOf('営業部') === 0) return 'sales';
+    if (dept.indexOf('業務部') === 0) return 'ops';
+    if (dept === 'ファミライフ') return 'familife';
+    return 'all';
+  }
+  function calCurrentGroupOption() {
+    if (!calGroupKey) {
+      var saved = null;
+      try { saved = window.localStorage.getItem(CAL_GROUP_STORAGE_KEY); } catch (e) { saved = null; }
+      calGroupKey = saved || calDefaultGroupKey();
+    }
+    var opts = calGroupOptions();
+    /* 覚えていた独自グループが消された等で見つからない時は、部署に合う物で見せる */
+    return opts.filter(function (o) { return o.key === calGroupKey; })[0] ||
+      opts.filter(function (o) { return o.key === calDefaultGroupKey(); })[0] || opts[0];
+  }
+  function calSetGroup(key) {
+    if (!key) return;
+    calGroupKey = key;
+    try { window.localStorage.setItem(CAL_GROUP_STORAGE_KEY, key); } catch (e) { /* 覚えられなくても表示は続ける */ }
+    loadCalendarGroup();
+  }
+  /* 本人を一番上、あとは名前順 */
+  function calGroupMembers(opt) {
+    var selfId = currentUser && currentUser._id;
+    var list = usersData.filter(function (u) { return u && u._id && u._id !== selfId && opt.match(u); })
+      .sort(function (a, b) { return String(a.name || '').localeCompare(String(b.name || ''), 'ja'); });
+    var self = selfId ? findUser(selfId) : null;
+    return (self ? [self] : []).concat(list);
+  }
+  function renderCalGroupBar(activeKey) {
+    var bar = document.getElementById('cal-group-bar');
+    if (!bar) return;
+    bar.innerHTML = '<span class="cal-group-bar-label">グループ</span>' + calGroupOptions().map(function (o) {
+      return '<button type="button" class="cal-group-chip' + (o.isFacility ? ' is-facility' : '') + (o.key === activeKey ? ' is-active' : '') +
+        '" data-action="cal-set-group" data-group="' + esc(o.key) + '">' + esc(o.label) + '</button>';
+    }).join('');
+  }
+
+  function loadCalendarGroup() {
+    calEnsureState();
+    var opt = calCurrentGroupOption();
+    var days = calCurrentDays();
+    var members = opt.isFacility ? [] : calGroupMembers(opt);
+    var qs = new URLSearchParams({ from: calYmd(days[0]), to: calYmd(days[days.length - 1]), facilities: '1' });
+    if (members.length) qs.set('members', members.slice(0, 100).map(function (u) { return u._id; }).join(','));
+    var seq = ++calGroupReqSeq;
+    /* 表の枠は先に出しておく（読み込みの間に前の週の表が残らないように見出しだけ更新） */
+    calShowGroupFrame(opt);
+    return Promise.all([
+      fetch('/api/portal-events?' + qs.toString()).then(function (r) {
+        if (!r.ok) throw new Error('fetch_failed');
+        return r.json();
+      }).catch(function () { return null; }),
+      loadFacilities()
+    ]).then(function (res) {
+      if (seq !== calGroupReqSeq || calViewMode !== 'group') return; // 後から押した方を優先
+      portalEventsData = res[0] || [];
+      renderCalendarGroup(opt, members, days, res[0] === null);
+    });
+  }
+  function calShowGroupFrame(opt) {
+    var disconnectedEl = document.getElementById('cal-disconnected');
+    var connectedEl = document.getElementById('cal-connected');
+    if (disconnectedEl) disconnectedEl.style.display = 'none';
+    if (connectedEl) connectedEl.style.display = 'block';
+    var titleEl = document.getElementById('cal-title');
+    if (titleEl) titleEl.textContent = calFormatTitle();
+    renderCalGroupBar(opt.key);
+    calUpdateViewModeButtons();
+  }
+
+  function calEventInvolves(ev, userId) {
+    if (!userId) return false;
+    if (ev.creatorId === userId) return true;
+    if ((ev.participants || []).some(function (p) { return p && p.id === userId; })) return true;
+    return Array.isArray(ev.participantIds) && ev.participantIds.indexOf(userId) !== -1;
+  }
+  function calSortEventsForCell(list) {
+    return list.slice().sort(function (a, b) {
+      var aa = (a.allDay || !a.startTime) ? 0 : 1;
+      var bb = (b.allDay || !b.startTime) ? 0 : 1;
+      if (aa !== bb) return aa - bb;
+      return String(a.startTime || '').localeCompare(String(b.startTime || ''));
+    });
+  }
+  function calGroupEventHtml(ev) {
+    var isAll = !!(ev.allDay || !ev.startTime);
+    var timeText = ev.allDay ? '終日' : (ev.startTime ? String(ev.startTime).slice(0, 5) : '');
+    var tag = ev.tag ? PORTAL_EVENT_TAGS_BY_KEY[ev.tag] : null;
+    var tagHtml = '';
+    if (tag) {
+      var border = relLuminance(tag.color) > 0.5 ? ' box-shadow: inset 0 0 0 1px var(--border);' : '';
+      tagHtml = '<span class="gw-ev-tag" style="background:' + tag.color + '; color:' + calendarColorTextColor(tag.color) + ';' + border + '">' + esc(tag.label) + '</span>';
+    }
+    var title = ev.title || '（件名なし）';
+    var tip = (timeText ? timeText + (ev.endTime && !ev.allDay ? '〜' + String(ev.endTime).slice(0, 5) : '') + ' ' : '') + title;
+    return '<button type="button" class="gw-ev' + (isAll ? ' is-allday' : '') + (ev.isRedacted ? ' is-redacted' : '') +
+      '" data-action="cal-gw-open-event" data-id="' + esc(ev.id) + '" title="' + esc(tip) + '">' +
+      ((timeText || tagHtml) ? '<span class="gw-ev-head">' + (timeText ? '<span class="gw-ev-time">' + esc(timeText) + '</span>' : '') + tagHtml + '</span>' : '') +
+      '<span class="gw-ev-title">' + esc(title) + '</span></button>';
+  }
+
+  function renderCalendarGroup(opt, members, days, failed) {
+    calShowGroupFrame(opt);
+    var wrap = document.getElementById('cal-group-wrap');
+    if (!wrap) return;
+    var selfId = currentUser && currentUser._id;
+    var todayKey = calYmd(new Date());
+    var holidaysMap = {};
+    var yearsNeeded = {};
+    days.forEach(function (d) { yearsNeeded[d.getFullYear()] = true; });
+    Object.keys(yearsNeeded).forEach(function (y) {
+      var h = calJapaneseHolidaysForYear(parseInt(y, 10));
+      for (var hk in h) holidaysMap[hk] = h[hk];
+    });
+    var dayKeys = days.map(calYmd);
+    var rows = opt.isFacility
+      ? facilitiesData.map(function (f) { return { kind: 'facility', id: f.id, name: f.name }; })
+      : members.map(function (u) { return { kind: 'user', id: u._id, name: u.name || '', sub: u.department || '', isSelf: u._id === selfId }; });
+
+    /* 案内は表の上に置く（下だと30人ぶん流した先で気づかれない） */
+    var html = failed ? '<p class="gw-note is-error">予定を読み込めませんでした。少し待ってから開き直してください。</p>'
+      : (!opt.isFacility ? '<p class="gw-note"><span>ポータルで登録した予定を表示しています（Googleカレンダーだけにある予定は、日・週・月の表示で確認できます）。</span><span>空いている所を押すと、その日・その人を参加者に入れて予定を追加できます。</span><span>見出しの右端をドラッグすると列の幅を変えられます（ダブルクリックで元に戻す）。</span></p>' : '');
+    html += '<div class="cal-gw-scroll"><table class="cal-gw"><colgroup><col class="gw-name-col">' +
+      dayKeys.map(function () { return '<col>'; }).join('') + '</colgroup><thead><tr>' +
+      '<th class="gw-name" scope="col">' + esc(opt.isFacility ? '施設' : (opt.label + '　' + rows.length + '人')) + '</th>';
+    days.forEach(function (d, i) {
+      var key = dayKeys[i];
+      var hol = holidaysMap[key];
+      var cls = 'gw-dh' + (d.getDay() === 0 ? ' is-sun' : '') + (d.getDay() === 6 ? ' is-sat' : '') + (hol ? ' is-holiday' : '') + (key === todayKey ? ' is-today' : '');
+      html += '<th scope="col" class="' + cls + '"><span class="gw-dh-date">' + (d.getMonth() + 1) + '/' + d.getDate() + '</span>' +
+        '<span class="gw-dh-dow">' + CAL_WEEKDAY_NAMES_JA[d.getDay()] + '</span>' +
+        (hol ? '<span class="gw-dh-hol" title="' + esc(hol) + '">' + esc(hol) + '</span>' : '') + '</th>';
+    });
+    html += '</tr></thead><tbody>';
+
+    if (!rows.length) {
+      html += '<tr><td colspan="8" class="gw-empty">' + esc(opt.isFacility
+        ? '施設はまだありません（管理者が施設の設定から追加します）'
+        : 'このグループに表示できる人がいません。') + '</td></tr>';
+    }
+    rows.forEach(function (row) {
+      html += '<tr' + (row.isSelf ? ' class="is-self"' : '') + '><th scope="row" class="gw-name"><div class="gw-name-in">' +
+        '<span class="gw-name-main">' + esc(row.name) + (row.isSelf ? '<span class="gw-self-badge">自分</span>' : '') + '</span>' +
+        (row.sub ? '<span class="gw-name-sub" title="' + esc(row.sub) + '">' + esc(row.sub) + '</span>' : '') + '</div></th>';
+      days.forEach(function (d, i) {
+        var key = dayKeys[i];
+        var evs = portalEventsData.filter(function (ev) {
+          if (ev.eventDate !== key) return false;
+          if (row.kind === 'facility') return Array.isArray(ev.facilityIds) && ev.facilityIds.indexOf(row.id) !== -1;
+          return calEventInvolves(ev, row.id);
+        });
+        var weekend = d.getDay() === 0 || d.getDay() === 6 || !!holidaysMap[key];
+        html += '<td class="gw-cell' + (weekend ? ' is-weekend' : '') + (d.getDay() === 6 ? ' is-sat' : '') + (d.getDay() === 0 ? ' is-sun' : '') + (holidaysMap[key] ? ' is-holiday' : '') + (key === todayKey ? ' is-today' : '') +
+          '" data-action="cal-gw-new" data-date="' + key + '" data-kind="' + row.kind + '" data-id="' + esc(row.id) + '"' +
+          ' title="' + esc(row.name + '　' + calShortDateLabel(key) + 'に予定を追加') + '">' +
+          calSortEventsForCell(evs).map(calGroupEventHtml).join('') + '</td>';
+      });
+      html += '</tr>';
+    });
+    html += '</tbody></table></div>';
+    wrap.innerHTML = html;
+    /* 2026-12-11 エクセルのように、見出しの右端をドラッグして名前の列・各日の列の幅を変えられる（ダブルクリックで元に戻す） */
+    setupResizableTable(wrap.querySelector('table.cal-gw'), 'calGroup', { allowLast: true, min: 64 });
+  }
+
+  /* セルの空いた所を押した時：その日付で新規登録を開き、その人を参加者（施設なら施設）に入れておく */
+  function calGroupNewEvent(date, kind, id) {
+    openNewPortalEvent(date);
+    var selfId = currentUser && currentUser._id;
+    if (kind === 'user' && id && id !== selfId) {
+      renderParticipantCheckboxes(selfId ? [selfId, id] : [id]);
+    }
+    if (kind === 'facility' && id) {
+      peSelectedFacilityIds = [id];
+      renderFacilityPicker(false);
+    }
+  }
+
+  /* ---- 空き時間の確認 ---- */
+  var FB_START_MIN = 8 * 60;
+  var FB_SLOT_COUNT = 26; // 8:00〜21:00 を30分刻み
+  var fbDate = null;
+  var fbReqSeq = 0;
+
+  function openFreeBusy() {
+    var dateEl = document.getElementById('pe-date');
+    fbDate = (dateEl && dateEl.value) ? dateEl.value : calYmd(new Date());
+    var backdrop = document.getElementById('fb-modal-backdrop');
+    if (backdrop) backdrop.classList.add('is-open');
+    lockBodyScroll();
+    loadFreeBusy();
+  }
+  function closeFreeBusy() {
+    var backdrop = document.getElementById('fb-modal-backdrop');
+    if (!backdrop || !backdrop.classList.contains('is-open')) return;
+    backdrop.classList.remove('is-open');
+    unlockBodyScroll();
+  }
+  function fbShift(delta) {
+    if (!fbDate || !delta) return;
+    var d = calParseDateOnly(fbDate);
+    fbDate = calYmd(new Date(d.getFullYear(), d.getMonth(), d.getDate() + delta));
+    loadFreeBusy();
+  }
+  /* 縦に並べる行：自分＋登録画面で選んだ参加者＋選んだ施設 */
+  function fbRows() {
+    var selfId = currentUser && currentUser._id;
+    var ids = Array.prototype.slice.call(document.querySelectorAll('#pe-participants input[type="checkbox"]:checked'))
+      .map(function (cb) { return cb.dataset.peParticipant; }).filter(function (x) { return x && x !== selfId; });
+    var rows = [];
+    if (selfId) rows.push({ kind: 'user', id: selfId, name: ((findUser(selfId) || {}).name || '自分') + '（自分）' });
+    ids.forEach(function (uid) { var u = findUser(uid); rows.push({ kind: 'user', id: uid, name: u ? u.name : '' }); });
+    peSelectedFacilityIds.forEach(function (fid) { var f = facilityById(fid); if (f) rows.push({ kind: 'facility', id: fid, name: f.name }); });
+    return rows;
+  }
+  function fbMinutes(t) {
+    var m = /^(\d{1,2}):(\d{2})/.exec(String(t || ''));
+    return m ? parseInt(m[1], 10) * 60 + parseInt(m[2], 10) : null;
+  }
+  function loadFreeBusy() {
+    var label = document.getElementById('fb-date-label');
+    var d = calParseDateOnly(fbDate);
+    if (label) label.textContent = d.getFullYear() + '年' + (d.getMonth() + 1) + '月' + d.getDate() + '日（' + CAL_WEEKDAY_NAMES_JA[d.getDay()] + '）';
+    var grid = document.getElementById('fb-grid');
+    var rows = fbRows();
+    if (grid && !grid.innerHTML) grid.innerHTML = '<div class="fb-status" style="grid-column:1 / -1;">読み込み中…</div>';
+    var userIds = rows.filter(function (r) { return r.kind === 'user'; }).map(function (r) { return r.id; });
+    var qs = new URLSearchParams({ from: fbDate, to: fbDate, facilities: '1' });
+    if (userIds.length) qs.set('members', userIds.slice(0, 100).join(','));
+    var seq = ++fbReqSeq;
+    fetch('/api/portal-events?' + qs.toString()).then(function (r) {
+      if (!r.ok) throw new Error('fetch_failed');
+      return r.json();
+    }).then(function (list) {
+      if (seq !== fbReqSeq) return;
+      renderFreeBusy(rows, (list || []).filter(function (ev) { return ev.eventDate === fbDate && ev.id !== peModalEventId; }));
+    }).catch(function () {
+      if (seq !== fbReqSeq || !grid) return;
+      grid.innerHTML = '<div class="fb-status" style="grid-column:1 / -1; color:var(--sun);">予定を読み込めませんでした。少し待ってからもう一度お試しください。</div>';
+    });
+  }
+  function renderFreeBusy(rows, events) {
+    var grid = document.getElementById('fb-grid');
+    if (!grid) return;
+    var html = '<div class="fb-corner" style="grid-row:1; grid-column:1;"></div>';
+    for (var h = 0; h < FB_SLOT_COUNT / 2; h++) {
+      html += '<div class="fb-hour" style="grid-row:1; grid-column:' + (2 + h * 2) + ' / span 2;">' + (8 + h) + ':00</div>';
+    }
+    var busyAll = [];
+    for (var k = 0; k < FB_SLOT_COUNT; k++) busyAll.push(false);
+    var bodyHtml = '';
+    rows.forEach(function (row, ri) {
+      var gridRow = ri + 3; // 1行目＝時刻、2行目＝全員の空き
+      var evs = events.filter(function (ev) {
+        if (row.kind === 'facility') return Array.isArray(ev.facilityIds) && ev.facilityIds.indexOf(row.id) !== -1;
+        return calEventInvolves(ev, row.id);
+      });
+      var hasAllDay = evs.some(function (ev) { return ev.allDay || !ev.startTime; });
+      var busy = [];
+      for (var s = 0; s < FB_SLOT_COUNT; s++) busy.push(false);
+      var blocks = '';
+      calSortEventsForCell(evs).forEach(function (ev) {
+        if (ev.allDay || !ev.startTime) return; // 終日・時刻なしは行の「終日」の印で示す
+        var st = fbMinutes(ev.startTime);
+        var en = fbMinutes(ev.endTime);
+        if (st === null) return;
+        if (en === null || en <= st) en = st + 60;
+        var s0 = Math.max(0, Math.floor((st - FB_START_MIN) / 30));
+        var s1 = Math.min(FB_SLOT_COUNT, Math.ceil((en - FB_START_MIN) / 30));
+        if (s1 <= s0) return; // 8:00〜21:00 の外
+        for (var x = s0; x < s1; x++) { busy[x] = true; busyAll[x] = true; }
+        var text = (ev.isRedacted ? '予定あり' : (ev.title || '予定あり'));
+        blocks += '<div class="fb-block' + (ev.isRedacted ? ' is-redacted' : '') + '" style="grid-row:' + gridRow + '; grid-column:' + (2 + s0) + ' / ' + (2 + s1) + ';"' +
+          ' title="' + esc(String(ev.startTime).slice(0, 5) + '〜' + (ev.endTime ? String(ev.endTime).slice(0, 5) : '') + ' ' + text) + '"><span>' + esc(text) + '</span></div>';
+      });
+      bodyHtml += '<div class="fb-name' + (row.kind === 'facility' ? ' is-facility' : '') + '" style="grid-row:' + gridRow + '; grid-column:1;" title="' + esc(row.name) + '">' +
+        '<span class="fb-name-text">' + esc(row.name) + '</span>' + (hasAllDay ? '<span class="fb-allday">終日</span>' : '') + '</div>';
+      for (var c = 0; c < FB_SLOT_COUNT; c++) {
+        var t = FB_START_MIN + c * 30;
+        bodyHtml += '<div class="fb-slot' + (c % 2 === 0 ? ' is-hour' : '') + (busy[c] ? '' : ' is-free') + '" style="grid-row:' + gridRow + '; grid-column:' + (2 + c) + ';"' +
+          (busy[c] ? '' : ' data-action="fb-pick" data-slot="' + c + '" title="' + Math.floor(t / 60) + ':' + pad2(t % 60) + 'から"') + '></div>';
+      }
+      bodyHtml += blocks;
+    });
+    /* 2行目：全員（と施設）が空いている時間 */
+    html += '<div class="fb-name is-summary" style="grid-row:2; grid-column:1;"><span class="fb-name-text">全員の空き</span></div>';
+    for (var c2 = 0; c2 < FB_SLOT_COUNT; c2++) {
+      var t2 = FB_START_MIN + c2 * 30;
+      html += '<div class="fb-slot is-summary' + (c2 % 2 === 0 ? ' is-hour' : '') + (busyAll[c2] ? '' : ' is-free') + '" style="grid-row:2; grid-column:' + (2 + c2) + ';"' +
+        (busyAll[c2] ? '' : ' data-action="fb-pick" data-slot="' + c2 + '" title="' + Math.floor(t2 / 60) + ':' + pad2(t2 % 60) + 'から（全員あき）"') + '></div>';
+    }
+    grid.innerHTML = html + bodyHtml;
+  }
+  /* 空いているマスを押した時：開始＝そのマス、終了＝開始＋今の長さ（無ければ1時間） */
+  function fbPick(slot) {
+    if (isNaN(slot) || slot < 0 || slot >= FB_SLOT_COUNT) return;
+    var startMin = FB_START_MIN + slot * 30;
+    var curS = fbMinutes(peGetTimeFromSelects('pe-start-hour', 'pe-start-min'));
+    var curE = fbMinutes(peGetTimeFromSelects('pe-end-hour', 'pe-end-min'));
+    var dur = (curS !== null && curE !== null && curE > curS) ? (curE - curS) : 60;
+    var endMin = Math.min(startMin + dur, 23 * 60 + 45);
+    document.getElementById('pe-date').value = fbDate;
+    document.getElementById('pe-allday').checked = false;
+    updatePeTimeRowVisibility();
+    peSetTimeSelects('pe-start-hour', 'pe-start-min', pad2(Math.floor(startMin / 60)) + ':' + pad2(startMin % 60));
+    peSetTimeSelects('pe-end-hour', 'pe-end-min', pad2(Math.floor(endMin / 60)) + ':' + pad2(endMin % 60));
+    peShowFacilityError(null);
+    closeFreeBusy();
+  }
+
+  /* ---- 施設の設定（管理者だけ） ---- */
+  function openFacilitySettings() {
+    if (!calIsAdmin()) return;
+    facilityMsg(null);
+    var input = document.getElementById('facility-new-name');
+    if (input) input.value = '';
+    renderFacilityList();
+    loadFacilities().then(renderFacilityList);
+    var backdrop = document.getElementById('facility-modal-backdrop');
+    if (backdrop) backdrop.classList.add('is-open');
+    lockBodyScroll();
+  }
+  function closeFacilitySettings() {
+    var backdrop = document.getElementById('facility-modal-backdrop');
+    if (!backdrop || !backdrop.classList.contains('is-open')) return;
+    backdrop.classList.remove('is-open');
+    unlockBodyScroll();
+    if (calViewMode === 'group') loadCalendarGroup();
+  }
+  function facilityMsg(text) {
+    var el = document.getElementById('facility-msg');
+    if (!el) return;
+    el.textContent = text || '';
+    el.style.display = text ? 'block' : 'none';
+  }
+  function renderFacilityList() {
+    var box = document.getElementById('facility-list');
+    if (!box) return;
+    if (!facilitiesData.length) {
+      box.innerHTML = '<p class="pe-fac-empty">' + (facilitiesLoaded ? 'まだ施設はありません。下の欄から追加してください。' : '読み込み中…') + '</p>';
+      return;
+    }
+    var upSvg = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 15l6-6 6 6"/></svg>';
+    var downSvg = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>';
+    box.innerHTML = facilitiesData.map(function (f, i) {
+      return '<div class="fac-row">' +
+        '<input type="text" maxlength="40" value="' + esc(f.name) + '" data-fac-name="' + esc(f.id) + '" aria-label="施設の名前">' +
+        '<button type="button" class="fac-icon-btn" data-action="facility-move" data-id="' + esc(f.id) + '" data-dir="-1" aria-label="上へ"' + (i === 0 ? ' disabled' : '') + '>' + upSvg + '</button>' +
+        '<button type="button" class="fac-icon-btn" data-action="facility-move" data-id="' + esc(f.id) + '" data-dir="1" aria-label="下へ"' + (i === facilitiesData.length - 1 ? ' disabled' : '') + '>' + downSvg + '</button>' +
+        '<button type="button" class="fac-del-btn" data-action="facility-delete" data-id="' + esc(f.id) + '">削除</button>' +
+        '</div>';
+    }).join('');
+  }
+  function facilityApi(method, path, body) {
+    return fetch('/api/facilities' + (path || ''), {
+      method: method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined
+    }).then(function (r) {
+      if (!r.ok) throw new Error(r.status === 403 ? 'forbidden' : 'failed');
+      return r.json();
+    });
+  }
+  function facilityAdd() {
+    var input = document.getElementById('facility-new-name');
+    var name = input ? input.value.trim() : '';
+    if (!name) { facilityMsg('施設の名前を入れてください。'); return; }
+    if (facilitiesData.some(function (f) { return f.name === name; })) { facilityMsg('同じ名前の施設がすでにあります。'); return; }
+    facilityMsg(null);
+    facilityApi('POST', '', { name: name }).then(function () {
+      if (input) input.value = '';
+      return loadFacilities();
+    }).then(renderFacilityList).catch(function (e) {
+      facilityMsg(e && e.message === 'forbidden' ? '施設の設定は管理者だけが行えます。' : '追加できませんでした。もう一度お試しください。');
+    });
+  }
+  function facilityRename(id, name) {
+    name = String(name || '').trim();
+    var f = facilityById(id);
+    if (!f) return;
+    if (!name) { facilityMsg('名前を空にはできません。'); renderFacilityList(); return; }
+    if (name === f.name) return;
+    facilityMsg(null);
+    facilityApi('PUT', '/' + encodeURIComponent(id), { name: name }).then(function () {
+      f.name = name;
+    }).catch(function () { facilityMsg('名前を変えられませんでした。'); renderFacilityList(); });
+  }
+  function facilityMove(id, dir) {
+    var i = facilitiesData.map(function (f) { return f.id; }).indexOf(id);
+    var j = i + dir;
+    if (i === -1 || j < 0 || j >= facilitiesData.length) return;
+    var arr = facilitiesData.slice();
+    var tmp = arr[i]; arr[i] = arr[j]; arr[j] = tmp;
+    facilitiesData = arr;
+    renderFacilityList();
+    facilityApi('PUT', '/order', { ids: arr.map(function (f) { return f.id; }) }).then(function (rows) {
+      if (Array.isArray(rows)) { facilitiesData = rows; renderFacilityList(); }
+    }).catch(function () { facilityMsg('並べ替えを保存できませんでした。'); loadFacilities().then(renderFacilityList); });
+  }
+  function facilityDelete(id) {
+    var f = facilityById(id);
+    if (!f) return;
+    if (!window.confirm('「' + f.name + '」を削除します。この施設を使っていた予定からも、施設の表示が消えます。よろしいですか？')) return;
+    facilityApi('DELETE', '/' + encodeURIComponent(id)).then(function () {
+      return loadFacilities();
+    }).then(renderFacilityList).catch(function () { facilityMsg('削除できませんでした。'); });
+  }
+  document.addEventListener('change', function (e) {
+    var t = e.target;
+    if (t && t.dataset && t.dataset.facName) facilityRename(t.dataset.facName, t.value);
+  });
+  /* 名前の欄で Enter を押したら確定（欄から外れて change が走る） */
+  document.addEventListener('keydown', function (e) {
+    var t = e.target;
+    if (e.key !== 'Enter' || !t || !t.dataset) return;
+    if (t.dataset.facName) { e.preventDefault(); t.blur(); }
+    else if (t.id === 'facility-new-name') { e.preventDefault(); facilityAdd(); }
+  });
 
   function handleGoogleCalendarRedirectParam() {
     var params = new URLSearchParams(window.location.search);
@@ -7753,14 +8495,20 @@
   /* ---- 申請一覧の列の幅を変える（送信・未処理・受信・下書きの4つの表） ----
    * 見出しの右端をドラッグ。幅はこのパソコンのブラウザに覚えさせる（表ごと）。
    * 見出しの右端をダブルクリックすると、その表の幅を元（自動）に戻す。 */
-  function setupResizableTable(table, key) {
+  function setupResizableTable(table, key, opts) {
+    opts = opts || {};
+    var minW = opts.min || 48;
     if (!table || table.dataset.colResizable) return;
     table.dataset.colResizable = '1';
     table.classList.add('is-col-resizable');
     var ths = Array.prototype.slice.call(table.querySelectorAll('thead th'));
     var storeKey = 'wfColWidths:' + key;
+    /* 列の幅を <col> で決めている表（スケジュールのグループ週表示）は <col> にも同じ幅を入れる */
+    var cols = Array.prototype.slice.call(table.querySelectorAll('colgroup col'));
+    if (cols.length !== ths.length) cols = [];
     function applyWidths(ws) {
       ths.forEach(function (th, i) { th.style.width = ws[i] + 'px'; });
+      cols.forEach(function (c, i) { c.style.width = ws[i] + 'px'; });
       table.style.width = ws.reduce(function (a, b) { return a + b; }, 0) + 'px';
       table.style.minWidth = '0';
       table.classList.add('is-col-resized');
@@ -7770,6 +8518,7 @@
     }
     function resetWidths() {
       ths.forEach(function (th) { th.style.width = ''; });
+      cols.forEach(function (c) { c.style.width = ''; });
       table.style.width = '';
       table.style.minWidth = '';
       table.classList.remove('is-col-resized');
@@ -7780,7 +8529,7 @@
       if (Array.isArray(saved) && saved.length === ths.length && saved.every(function (n) { return typeof n === 'number' && n > 0; })) applyWidths(saved);
     } catch (e) {}
     ths.forEach(function (th, i) {
-      if (i === ths.length - 1) return; // 一番右（ボタンの列）は動かさない
+      if (i === ths.length - 1 && !opts.allowLast) return; // 一番右（ボタンの列）は動かさない
       var h = document.createElement('span');
       h.className = 'col-resizer';
       h.setAttribute('aria-hidden', 'true');
@@ -7797,7 +8546,7 @@
         document.body.classList.add('is-col-resizing');
         try { h.setPointerCapture(ev.pointerId); } catch (e) {}
         function move(e) {
-          ws[i] = Math.max(48, Math.round(startW + (e.clientX - startX)));
+          ws[i] = Math.max(minW, Math.round(startW + (e.clientX - startX)));
           applyWidths(ws);
         }
         function up() {
@@ -8331,7 +9080,7 @@
          ページ読み込み直後は本人情報の取得前に一度カレンダーを読み込んでいる
          （月表示で仮表示）ため、保存された設定と異なる場合はここで切り替える。 */
       var savedViewMode = u.calendarViewMode;
-      if (savedViewMode && (savedViewMode === 'day' || savedViewMode === 'week' || savedViewMode === 'month') && savedViewMode !== calViewMode) {
+      if (savedViewMode && (savedViewMode === 'day' || savedViewMode === 'week' || savedViewMode === 'month' || savedViewMode === 'group') && savedViewMode !== calViewMode) {
         /* カレンダーの読み込みは、最初の読み込みの所（自分の情報と同僚の一覧がそろった後）で行う */
         calViewMode = savedViewMode;
         calUpdateViewModeButtons();
@@ -13432,6 +14181,19 @@
     else if (action === 'cal-prev-month') { calShiftFocus(-1); }
     else if (action === 'cal-next-month') { calShiftFocus(1); }
     else if (action === 'cal-set-view-mode') { calSetViewMode(el.dataset.mode); }
+    else if (action === 'cal-set-group') { calSetGroup(el.dataset.group); }
+    else if (action === 'cal-gw-open-event') { openPortalEvent(el.dataset.id); }
+    else if (action === 'cal-gw-new') { calGroupNewEvent(el.dataset.date, el.dataset.kind, el.dataset.id); }
+    else if (action === 'toggle-pe-facility') { togglePeFacility(el.dataset.id); }
+    else if (action === 'open-freebusy') { openFreeBusy(); }
+    else if (action === 'close-freebusy') { closeFreeBusy(); }
+    else if (action === 'fb-shift') { fbShift(parseInt(el.dataset.delta, 10) || 0); }
+    else if (action === 'fb-pick') { fbPick(parseInt(el.dataset.slot, 10)); }
+    else if (action === 'open-facility-settings') { openFacilitySettings(); }
+    else if (action === 'close-facility-settings') { closeFacilitySettings(); }
+    else if (action === 'facility-add') { facilityAdd(); }
+    else if (action === 'facility-move') { facilityMove(el.dataset.id, parseInt(el.dataset.dir, 10) || 0); }
+    else if (action === 'facility-delete') { facilityDelete(el.dataset.id); }
     else if (action === 'cal-disconnect') { disconnectGoogleCalendar(); }
     else if (action === 'app-refresh') {
       /* ホーム画面に追加した状態（ブラウザの更新操作が使えない）でも画面を

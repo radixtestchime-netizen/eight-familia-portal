@@ -955,7 +955,117 @@ function parsePortalEventRow(r) {
   out.allDay = !!r.allDay;
   out.isPrivate = !!r.isPrivate;
   out.googleSynced = !!r.googleEventId;
+  /* 施設の予約（facilityIdsJson）。列が無い古いDBや壊れたJSONは「施設なし」扱い。 */
+  var facIds;
+  try { facIds = JSON.parse(r.facilityIdsJson || '[]'); } catch (e) { facIds = []; }
+  out.facilityIds = Array.isArray(facIds) ? facIds.filter(function (f) { return typeof f === 'string' && f; }) : [];
+  delete out.facilityIdsJson;
   return out;
+}
+
+/* ---- 施設（会議室など）の予約 ----
+ * 本番のD1へこちらから表や列を足せないため、初めて使う時にWorker自身が足す
+ * （migration_052 と同じ中身。既にあれば何もしない。ensureStepLogColumn と同じ考え方）。 */
+var facilitySchemaReady = false;
+async function ensureFacilitySchema(env) {
+  if (facilitySchemaReady) return;
+  try {
+    await env.DB.prepare('CREATE TABLE IF NOT EXISTS facilities (id TEXT PRIMARY KEY, name TEXT NOT NULL, sortOrder INTEGER NOT NULL DEFAULT 0, createdAt TEXT)').run();
+  } catch (e) { /* 同時に別の処理が作った等 */ }
+  try {
+    await env.DB.prepare('SELECT facilityIdsJson FROM portal_events LIMIT 1').first();
+  } catch (e) {
+    try { await env.DB.prepare('ALTER TABLE portal_events ADD COLUMN facilityIdsJson TEXT').run(); } catch (e2) { /* 同時に別の処理が足した等 */ }
+  }
+  facilitySchemaReady = true;
+}
+
+async function listFacilities(env) {
+  var res = await env.DB.prepare('SELECT id, name, sortOrder, createdAt FROM facilities ORDER BY sortOrder, createdAt, name').all();
+  return res.results || [];
+}
+
+/* "HH:MM" → 分。読めなければ null。 */
+function hhmmToMinutes(t) {
+  var m = /^(\d{1,2}):(\d{2})/.exec(String(t || ''));
+  if (!m) return null;
+  return parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
+}
+
+/* 予定が一日のうちどこを使うか [開始分, 終了分)。終日・時刻なしは一日中。
+ * 終了が無い・開始以前なら開始の1時間後まで（日をまたぐ分は24:00で切る）。 */
+function portalEventMinuteRange(allDay, startTime, endTime) {
+  var s = allDay ? null : hhmmToMinutes(startTime);
+  if (s === null) return [0, 1440];
+  var e = hhmmToMinutes(endTime);
+  if (e === null || e <= s) e = Math.min(1440, s + 60);
+  return [s, e];
+}
+
+/* 同じ日・同じ施設・時間が重なる他の予定を探す。
+ * dates：保存しようとしている全日付、excludeIds：自分自身（編集中の予定）。
+ * 件名は見せてよい時だけ（非公開で関係者でなければ「予定あり」）。 */
+/* 2026-12-11 施設の重なりを、書き込みと同じ1つのSQLの中で確かめるための式（同時に2人が予約しても片方だけ通す）。
+ * D1は書き込みを1件ずつ順に処理するので、「重なる予定が無い時だけ INSERT／UPDATE する」1文にすれば、
+ * 確かめてから書くまでの間に他の予約が割り込めない。時刻の読み方は portalEventMinuteRange と同じ。 */
+function facilityMinuteSql(col) {
+  return "(CAST(substr(" + col + ", 1, instr(" + col + ", ':') - 1) AS INTEGER) * 60 + CAST(substr(" + col + ", instr(" + col + ", ':') + 1, 2) AS INTEGER))";
+}
+function facilityConflictExistsSql() {
+  var noStart = "(p.allDay = 1 OR instr(COALESCE(p.startTime, ''), ':') = 0)";
+  var st = "(CASE WHEN " + noStart + " THEN 0 ELSE " + facilityMinuteSql('p.startTime') + " END)";
+  var en = "(CASE WHEN " + noStart + " THEN 1440" +
+    " WHEN instr(COALESCE(p.endTime, ''), ':') = 0 OR " + facilityMinuteSql('p.endTime') + " <= " + facilityMinuteSql('p.startTime') +
+    " THEN MIN(1440, " + facilityMinuteSql('p.startTime') + " + 60) ELSE " + facilityMinuteSql('p.endTime') + " END)";
+  return "EXISTS (SELECT 1 FROM portal_events p, json_each(CASE WHEN json_valid(p.facilityIdsJson) THEN p.facilityIdsJson ELSE '[]' END) j" +
+    " WHERE p.eventDate = ? AND p.id != ? AND j.value IN (SELECT value FROM json_each(?)) AND " + st + " < ? AND ? < " + en + ")";
+}
+/* 上の式に渡す値（日付・自分のid・施設の並び・自分の開始分・自分の終了分） */
+function facilityConflictBinds(eventDate, selfId, facilityIds, allDay, startTime, endTime) {
+  var r = portalEventMinuteRange(allDay, startTime, endTime);
+  return [eventDate, selfId || '', JSON.stringify(facilityIds), r[1], r[0]];
+}
+async function findFacilityConflicts(env, opts) {
+  var facilityIds = opts.facilityIds || [];
+  if (!facilityIds.length || !opts.dates || !opts.dates.length) return [];
+  var sorted = opts.dates.slice().sort();
+  var res = await env.DB.prepare(
+    "SELECT * FROM portal_events WHERE eventDate >= ? AND eventDate <= ? AND facilityIdsJson IS NOT NULL AND facilityIdsJson != '[]' AND facilityIdsJson != ''"
+  ).bind(sorted[0], sorted[sorted.length - 1]).all();
+  var dateSet = {};
+  opts.dates.forEach(function (d) { dateSet[d] = true; });
+  var range = portalEventMinuteRange(opts.allDay, opts.startTime, opts.endTime);
+  var facs = await listFacilities(env);
+  var facName = {};
+  facs.forEach(function (f) { facName[f.id] = f.name; });
+  var out = [];
+  (res.results || []).map(parsePortalEventRow).forEach(function (ev) {
+    if (!dateSet[ev.eventDate]) return;
+    if ((opts.excludeIds || []).indexOf(ev.id) !== -1) return;
+    var r2 = portalEventMinuteRange(ev.allDay, ev.startTime, ev.endTime);
+    if (!(range[0] < r2[1] && r2[0] < range[1])) return;
+    var shared = ev.facilityIds.filter(function (f) { return facilityIds.indexOf(f) !== -1; });
+    if (!shared.length) return;
+    var involved = ev.creatorId === opts.viewerId || ev.participants.some(function (p) { return p.id === opts.viewerId; });
+    var hidden = !involved && (ev.isPrivate || isRememberedPrivateGid(ev.creatorId, ev.googleEventId));
+    shared.forEach(function (fid) {
+      out.push({
+        facilityId: fid, facilityName: facName[fid] || '', eventId: ev.id, eventDate: ev.eventDate,
+        allDay: ev.allDay || !ev.startTime, startTime: ev.allDay ? null : (ev.startTime || null), endTime: ev.allDay ? null : (ev.endTime || null),
+        creatorName: ev.creatorName || '', title: hidden ? '予定あり' : (ev.title || '')
+      });
+    });
+  });
+  return out.slice(0, 20);
+}
+
+/* 送られてきた施設IDのうち、実在する物だけを残す（重複も除く）。 */
+async function cleanFacilityIds(env, raw) {
+  if (!Array.isArray(raw) || !raw.length) return [];
+  var facs = await listFacilities(env);
+  var ok = {};
+  facs.forEach(function (f) { ok[f.id] = true; });
+  return raw.filter(function (f, i, arr) { return typeof f === 'string' && ok[f] && arr.indexOf(f) === i; });
 }
 
 async function lookupUserEmails(env, ids) {
@@ -1182,10 +1292,24 @@ async function updatePortalEvent(env, id, data, creatorId) {
   var setSql = setCols.map(function (c) { return c + ' = ?'; }).join(', ');
   var vals = [
     data.title || '', data.eventDate || '', data.allDay ? null : (data.startTime || null), data.allDay ? null : (data.endTime || null),
-    data.allDay ? 1 : 0, data.location || '', data.memo || '', data.isPrivate ? 1 : 0, data.tag || null, JSON.stringify(participants), now, id
+    data.allDay ? 1 : 0, data.location || '', data.memo || '', data.isPrivate ? 1 : 0, data.tag || null, JSON.stringify(participants), now
   ];
-  var stmt = env.DB.prepare('UPDATE portal_events SET ' + setSql + ' WHERE id = ?');
-  await stmt.bind.apply(stmt, vals).run();
+  /* 施設は、送られてきた時（確かめ済みの配列がある時）だけ書き換える。 */
+  if (Array.isArray(data.cleanFacilityIds)) {
+    setCols.push('facilityIdsJson');
+    vals.push(JSON.stringify(data.cleanFacilityIds));
+    setSql = setCols.map(function (c) { return c + ' = ?'; }).join(', ');
+  }
+  vals.push(id);
+  var whereSql = ' WHERE id = ?';
+  /* 施設を使う予定は、重なる予定が無い時だけ書く（同時の予約で2件とも通らないように） */
+  if (Array.isArray(data.facilityGuardIds) && data.facilityGuardIds.length) {
+    whereSql += ' AND NOT ' + facilityConflictExistsSql();
+    vals = vals.concat(facilityConflictBinds(data.eventDate || '', id, data.facilityGuardIds, !!data.allDay, data.startTime, data.endTime));
+  }
+  var stmt = env.DB.prepare('UPDATE portal_events SET ' + setSql + whereSql);
+  var updRes = await stmt.bind.apply(stmt, vals).run();
+  if (data.facilityGuardIds && updRes && updRes.meta && updRes.meta.changes === 0) return null;
   return now;
 }
 
@@ -3834,6 +3958,55 @@ async function handleApi(pathname, request, env, authedUserId) {
     return json({ error: 'not_found' }, 404);
   }
 
+  if (resource === 'facilities') {
+    /* 施設（会議室など）の一覧。見るのはログインしている全員、
+     * 追加・名前の変更・並べ替え・削除は管理者だけ。 */
+    await ensureFacilitySchema(env);
+    if (request.method === 'GET' && !id) {
+      return json(await listFacilities(env));
+    }
+    if (!(await isAdminUser(env, authedUserId))) return json({ error: 'forbidden' }, 403);
+    var facBody = null;
+    if (request.method === 'POST' || request.method === 'PUT') {
+      try { facBody = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+      if (!facBody || typeof facBody !== 'object') return json({ error: 'invalid_request' }, 400);
+    }
+    if (request.method === 'POST' && !id) {
+      var facName = String(facBody.name || '').trim().slice(0, 40);
+      if (!facName) return json({ error: 'invalid_request' }, 400);
+      var facMax = await env.DB.prepare('SELECT MAX(sortOrder) AS m FROM facilities').first();
+      var facNew = { id: crypto.randomUUID(), name: facName, sortOrder: ((facMax && facMax.m) || 0) + 1, createdAt: new Date().toISOString() };
+      await env.DB.prepare('INSERT INTO facilities (id, name, sortOrder, createdAt) VALUES (?, ?, ?, ?)')
+        .bind(facNew.id, facNew.name, facNew.sortOrder, facNew.createdAt).run();
+      return json(facNew);
+    }
+    if (request.method === 'PUT' && id === 'order') {
+      /* 並べ替え：{ ids: [...] } の順に sortOrder を振り直す */
+      var facOrder = Array.isArray(facBody.ids) ? facBody.ids.filter(function (x) { return typeof x === 'string'; }) : null;
+      if (!facOrder) return json({ error: 'invalid_request' }, 400);
+      if (facOrder.length) {
+        await env.DB.batch(facOrder.map(function (fid, i) {
+          return env.DB.prepare('UPDATE facilities SET sortOrder = ? WHERE id = ?').bind(i + 1, fid);
+        }));
+      }
+      return json(await listFacilities(env));
+    }
+    if (request.method === 'PUT' && id) {
+      var facExisting = await env.DB.prepare('SELECT id FROM facilities WHERE id = ?').bind(id).first();
+      if (!facExisting) return json({ error: 'not_found' }, 404);
+      var facNewName = String(facBody.name || '').trim().slice(0, 40);
+      if (!facNewName) return json({ error: 'invalid_request' }, 400);
+      await env.DB.prepare('UPDATE facilities SET name = ? WHERE id = ?').bind(facNewName, id).run();
+      return json({ ok: true });
+    }
+    if (request.method === 'DELETE' && id) {
+      /* 予定に残る施設IDは、施設一覧に無い物として表示・重なりの確かめから外れる */
+      await env.DB.prepare('DELETE FROM facilities WHERE id = ?').bind(id).run();
+      return json({ ok: true });
+    }
+    return json({ error: 'not_found' }, 404);
+  }
+
   if (resource === 'portal-events') {
     /* ---- ポータル内の予定（複数人参加OK） ----
      * 表示できるのは、自分が作成者の予定／自分が参加者に指定された予定／
@@ -3846,6 +4019,7 @@ async function handleApi(pathname, request, env, authedUserId) {
      * 作成者が書き込み権限付きでGoogleカレンダーと連携済みの場合、作成者本人の
      * 実際のGoogleカレンダーにも反映し、参加者にはGoogle側からカレンダー
      * 招待メールが送られる（googleEventId列で紐づくGoogle側イベントを追跡）。 */
+    await ensureFacilitySchema(env);
     if (request.method === 'GET' && !id) {
       var peUrl = new URL(request.url);
       var peFrom = peUrl.searchParams.get('from'); // YYYY-MM-DD
@@ -3856,11 +4030,21 @@ async function handleApi(pathname, request, env, authedUserId) {
         var peParsedWatch = JSON.parse((peViewerRow && peViewerRow.calendarWatchIds) || '[]');
         if (Array.isArray(peParsedWatch)) peWatchIds = peParsedWatch;
       } catch (e) { peWatchIds = []; }
+      /* グループ週表示・空き時間・施設の表示用の任意の引数。
+       * members=id,id,...（最大100人）：その人が作成者か参加者の予定も返す。
+       * facilities=1：施設を使う予定も返す。
+       * どちらも非公開の差し替えは下の同じ基準を通す。引数が無ければ今までと同じ。 */
+      var peMembers = (peUrl.searchParams.get('members') || '').split(',').map(function (s) { return s.trim(); })
+        .filter(Boolean).slice(0, 100);
+      var peWithFacilities = peUrl.searchParams.get('facilities') === '1';
       var peListResult = await env.DB.prepare('SELECT * FROM portal_events ORDER BY eventDate, startTime').all();
       var peRows = (peListResult.results || []).map(parsePortalEventRow).map(function (ev) {
         var isOwnerOrInvited = ev.creatorId === authedUserId || ev.participants.some(function (p) { return p.id === authedUserId; });
         if (isOwnerOrInvited) { ev.isRedacted = false; return ev; }
-        if (peWatchIds.indexOf(ev.creatorId) === -1) return null; // 表示対象外
+        var peByMember = peMembers.length > 0 && (peMembers.indexOf(ev.creatorId) !== -1 ||
+          ev.participants.some(function (p) { return peMembers.indexOf(p.id) !== -1; }));
+        var peByFacility = peWithFacilities && ev.facilityIds.length > 0;
+        if (peWatchIds.indexOf(ev.creatorId) === -1 && !peByMember && !peByFacility) return null; // 表示対象外
         if (!ev.isPrivate && !isRememberedPrivateGid(ev.creatorId, ev.googleEventId)) { ev.isRedacted = false; return ev; }
         /* 非公開：いつ予定があるかだけ分かるように、内容は「予定あり」に差し替える */
         return {
@@ -3868,6 +4052,11 @@ async function handleApi(pathname, request, env, authedUserId) {
           title: '予定あり', location: '', memo: '', tag: null,
           creatorId: ev.creatorId, creatorName: ev.creatorName,
           participants: [], isPrivate: true, isRedacted: true,
+          /* 「誰の予定か」でグループ表示の行に置くための番号だけ（名前・件名は出さない）。
+           * 引数を使う時だけ付けるので、今までの一覧の中身は変わらない。 */
+          participantIds: (peMembers.length ? ev.participants.map(function (p) { return p.id; }) : undefined),
+          /* 施設がふさがっている事は伝える（件名は出さない） */
+          facilityIds: ev.facilityIds,
           /* Googleの予定の番号は中身を含まない。残しておかないと、画面でGoogle側から来た同じ予定と
            * 重ねられず「予定あり」が2つ並ぶ。 */
           googleEventId: ev.googleEventId || null, googleSynced: !!ev.googleSynced,
@@ -3889,6 +4078,16 @@ async function handleApi(pathname, request, env, authedUserId) {
         return json({ error: peExpanded.error, maxCount: PORTAL_EVENT_SERIES_MAX_COUNT }, 400);
       }
       var peDates = peExpanded.dates;
+      /* 施設：実在する物だけ残し、繰り返しで作る全日付について重なりを確かめる */
+      var peFacilityIds = await cleanFacilityIds(env, peCreateData.facilityIds);
+      if (peFacilityIds.length) {
+        var peConflicts = await findFacilityConflicts(env, {
+          facilityIds: peFacilityIds, dates: peDates, allDay: !!peCreateData.allDay,
+          startTime: peCreateData.startTime, endTime: peCreateData.endTime, excludeIds: [], viewerId: authedUserId
+        });
+        if (peConflicts.length) return json({ error: 'facility_conflict', conflicts: peConflicts }, 409);
+      }
+      var peFacilityIdsJson = JSON.stringify(peFacilityIds);
       var peSeriesId = peDates.length > 1 ? crypto.randomUUID() : null;
       var peNow = new Date().toISOString();
 
@@ -3902,7 +4101,7 @@ async function handleApi(pathname, request, env, authedUserId) {
       var peParticipantsJson = JSON.stringify(peParticipants);
 
       var peCols = ['id', 'title', 'eventDate', 'startTime', 'endTime', 'allDay', 'location', 'memo', 'isPrivate', 'tag', 'seriesId',
-        'creatorId', 'creatorName', 'participantsJson', 'createdAt', 'updatedAt'];
+        'creatorId', 'creatorName', 'participantsJson', 'createdAt', 'updatedAt', 'facilityIdsJson'];
       var peInsertSql = 'INSERT INTO portal_events (' + peCols.join(', ') + ') VALUES (' + peCols.map(function () { return '?'; }).join(', ') + ')';
       var peRows = peDates.map(function (eventDate) {
         return {
@@ -3921,14 +4120,32 @@ async function handleApi(pathname, request, env, authedUserId) {
 
       /* 日程ぶんのINSERTは1件ずつではなく、1回のバッチにまとめて送る
        * （件数が多いシリーズ登録でサブリクエスト数が膨らまないようにするため）。 */
+      /* 施設を使う時は「重なる予定が無い時だけ入れる」1文にする（同時に2人が予約しても片方だけ通す） */
+      var peGuardSql = peFacilityIds.length
+        ? 'INSERT INTO portal_events (' + peCols.join(', ') + ') SELECT ' + peCols.map(function () { return '?'; }).join(', ') +
+          ' WHERE NOT ' + facilityConflictExistsSql()
+        : peInsertSql;
       var peInsertStmts = peRows.map(function (row) {
-        return env.DB.prepare(peInsertSql).bind(
+        var binds = [
           row.id, row.title, row.eventDate, row.startTime, row.endTime, row.allDay ? 1 : 0,
           row.location, row.memo, row.isPrivate ? 1 : 0, row.tag, peSeriesId,
-          authedUserId, peNamesById[authedUserId] || '', peParticipantsJson, peNow, peNow
-        );
+          authedUserId, peNamesById[authedUserId] || '', peParticipantsJson, peNow, peNow, peFacilityIdsJson
+        ];
+        if (peFacilityIds.length) binds = binds.concat(facilityConflictBinds(row.eventDate, row.id, peFacilityIds, row.allDay, row.startTime, row.endTime));
+        var st = env.DB.prepare(peGuardSql);
+        return st.bind.apply(st, binds);
       });
-      await env.DB.batch(peInsertStmts);
+      var peBatchRes = await env.DB.batch(peInsertStmts);
+      if (peFacilityIds.length && (peBatchRes || []).some(function (r) { return r && r.meta && r.meta.changes === 0; })) {
+        /* 確かめた直後に別の人が同じ施設を取った：入った分も取り消して、1件も保存しない */
+        var peUndo = peRows.map(function (row) { return env.DB.prepare('DELETE FROM portal_events WHERE id = ?').bind(row.id); });
+        await env.DB.batch(peUndo);
+        var peRaceConflicts2 = await findFacilityConflicts(env, {
+          facilityIds: peFacilityIds, dates: peDates, allDay: !!peCreateData.allDay,
+          startTime: peCreateData.startTime, endTime: peCreateData.endTime, excludeIds: [], viewerId: authedUserId
+        });
+        return json({ error: 'facility_conflict', conflicts: peRaceConflicts2 }, 409);
+      }
 
       var peCreatedIds = peRows.map(function (row) { return row.id; });
       var peAnyUnsynced = false;
@@ -3964,7 +4181,7 @@ async function handleApi(pathname, request, env, authedUserId) {
       });
     }
     if (request.method === 'PUT' && id) {
-      var peExisting = await env.DB.prepare('SELECT creatorId, isPrivate, googleEventId FROM portal_events WHERE id = ?').bind(id).first();
+      var peExisting = await env.DB.prepare('SELECT creatorId, isPrivate, googleEventId, facilityIdsJson FROM portal_events WHERE id = ?').bind(id).first();
       if (!peExisting) return json({ error: 'not_found' }, 404);
       if (peExisting.creatorId !== authedUserId) return json({ error: 'forbidden' }, 403);
       var peUpdateData;
@@ -3972,7 +4189,35 @@ async function handleApi(pathname, request, env, authedUserId) {
       if (!peUpdateData || !peUpdateData.title || !peUpdateData.eventDate) {
         return json({ error: 'invalid_request' }, 400);
       }
-      await updatePortalEvent(env, id, peUpdateData, authedUserId);
+      /* 施設：送られてきた時は確かめて置き換え、送られてこない時（古い画面）は今のまま。
+       * どちらでも、日時を変えた後に他の予定と重ならないかを確かめる（自分自身は除く）。 */
+      var peUpdFacilityIds;
+      /* 2026-12-11 裏用の項目を外から送られても使わない（重複チェックのすり抜け防止） */
+      delete peUpdateData.cleanFacilityIds;
+      delete peUpdateData.facilityGuardIds;
+      if (Array.isArray(peUpdateData.facilityIds)) {
+        peUpdFacilityIds = await cleanFacilityIds(env, peUpdateData.facilityIds);
+        peUpdateData.cleanFacilityIds = peUpdFacilityIds;
+      } else {
+        peUpdFacilityIds = parsePortalEventRow({ facilityIdsJson: peExisting.facilityIdsJson }).facilityIds;
+      }
+      if (peUpdFacilityIds.length) {
+        var peUpdConflicts = await findFacilityConflicts(env, {
+          facilityIds: peUpdFacilityIds, dates: [peUpdateData.eventDate], allDay: !!peUpdateData.allDay,
+          startTime: peUpdateData.startTime, endTime: peUpdateData.endTime, excludeIds: [id], viewerId: authedUserId
+        });
+        if (peUpdConflicts.length) return json({ error: 'facility_conflict', conflicts: peUpdConflicts }, 409);
+        peUpdateData.facilityGuardIds = peUpdFacilityIds;
+      }
+      var peUpdWritten = await updatePortalEvent(env, id, peUpdateData, authedUserId);
+      if (peUpdWritten === null) {
+        /* 確かめた直後に別の人が同じ施設を取った */
+        var peRaceConflicts = await findFacilityConflicts(env, {
+          facilityIds: peUpdFacilityIds, dates: [peUpdateData.eventDate], allDay: !!peUpdateData.allDay,
+          startTime: peUpdateData.startTime, endTime: peUpdateData.endTime, excludeIds: [id], viewerId: authedUserId
+        });
+        return json({ error: 'facility_conflict', conflicts: peRaceConflicts }, 409);
+      }
       var updatedRow = parsePortalEventRow(await env.DB.prepare('SELECT * FROM portal_events WHERE id = ?').bind(id).first());
       /* 公開に戻した予定は、同僚の表示で伏せるための控えからも外す */
       if (!updatedRow.isPrivate) forgetPrivateGid(authedUserId, updatedRow.googleEventId);
