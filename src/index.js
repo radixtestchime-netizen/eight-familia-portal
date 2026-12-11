@@ -2237,11 +2237,18 @@ async function handleApi(pathname, request, env, authedUserId) {
 
   if (resource === 'progress') {
     if (request.method === 'GET' && !id) {
-      var bankExtCols = BANK_EXT_FIELDS.map(function (f) { return 'pbe.' + f; }).join(', ');
-      var progressListResult = await env.DB.prepare(
-        'SELECT pr.*, ' + bankExtCols + ' FROM progress_records pr LEFT JOIN progress_bank_ext pbe ON pbe.id = pr.id'
-      ).all();
-      return json(progressListResult.results || []);
+      /* 2026-12-11 1つのSQLで両方の表の列を合わせて読むと、D1の「1回で返せる列の数」を超えて
+       * 「too many columns in result set」で500になっていた（本番の契約・審査進捗が開けなかった）。
+       * 2回に分けて読み、id で合わせる。結果の形は以前の LEFT JOIN と同じ（銀行の拡張が無い行はその列が null）。 */
+      var progressRows = (await env.DB.prepare('SELECT * FROM progress_records').all()).results || [];
+      var bankExtRows = (await env.DB.prepare('SELECT id, ' + BANK_EXT_FIELDS.join(', ') + ' FROM progress_bank_ext').all()).results || [];
+      var bankExtById = {};
+      bankExtRows.forEach(function (r) { bankExtById[r.id] = r; });
+      progressRows.forEach(function (row) {
+        var ext = bankExtById[row.id] || null;
+        BANK_EXT_FIELDS.forEach(function (f) { row[f] = ext ? ext[f] : null; });
+      });
+      return json(progressRows);
     }
     if (request.method === 'POST' && !id) {
       var progressCreateData;
