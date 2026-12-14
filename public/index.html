@@ -870,6 +870,8 @@
   /* 「新着お知らせ」ベルアイコンのドロップダウンパネル */
   .notif-panel { display: none; position: absolute; top: calc(100% + 10px); right: 0; width: 360px; max-width: calc(100vw - 32px); max-height: 420px; overflow-y: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: 0 16px 40px var(--shadow); z-index: 90; }
   .notif-panel.is-open { display: block; }
+  /* 2026-12-14 スマホではベルの位置から右寄せにすると左にはみ出すので、画面の幅に合わせて出す */
+  @media (max-width: 600px) { .notif-panel { position: fixed; top: 72px; left: 12px; right: 12px; width: auto; max-width: none; max-height: calc(100vh - 96px); } }
   .notif-panel-head { padding: 14px 18px; border-bottom: 1px solid var(--border); }
   .notif-panel-head h4 { margin: 0; font-size: 13.5px; font-weight: 700; color: var(--text); }
   .notif-panel-list { display: flex; flex-direction: column; }
@@ -880,6 +882,14 @@
   .notif-item-title { font-size: 12.5px; font-weight: 700; color: var(--text); }
   .notif-item-body { font-size: 12px; color: var(--text-muted); }
   .notif-item-time { font-size: 10.5px; color: var(--text-faint); }
+  .notif-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .notif-clear-all { background: none; border: none; padding: 4px 6px; font-size: 12px; font-weight: 700; color: var(--text-muted); cursor: pointer; font-family: inherit; border-radius: 6px; }
+  .notif-clear-all:hover { color: var(--text); background: var(--surface-sunken); }
+  .notif-row { position: relative; border-bottom: 1px solid var(--border); }
+  .notif-row:last-child { border-bottom: none; }
+  .notif-row .notif-item { width: 100%; border: none; border-bottom: none; padding-right: 48px; font-family: inherit; }
+  .notif-del { position: absolute; top: 6px; right: 6px; width: 36px; height: 36px; display: flex; align-items: center; justify-content: center; background: none; border: none; border-radius: 8px; color: var(--text-faint); cursor: pointer; }
+  .notif-del:hover, .notif-del:focus-visible { color: var(--text); background: var(--surface-sunken); }
   .notif-panel-empty { padding: 28px 18px; text-align: center; font-size: 12.5px; color: var(--text-faint); }
 
   .props-detail-wrap { max-width: 900px; margin: 0 auto; padding: 40px 32px 80px; }
@@ -1166,6 +1176,7 @@
           <div class="notif-panel" id="notif-panel" data-action="stop">
             <div class="notif-panel-head">
               <h4>新着お知らせ</h4>
+              <button type="button" class="notif-clear-all" id="notif-clear-all-btn" data-action="clear-all-notifications" style="display:none;">すべて消す</button>
             </div>
             <div class="notif-panel-list" id="notif-panel-list"></div>
           </div>
@@ -1219,6 +1230,15 @@
             <button class="btn-secondary" type="button" id="push-notif-test-btn" data-action="push-notif-test" style="display:none;">テスト通知を送信</button>
           </div>
           <p class="theme-modal-hint" id="push-notif-status" style="margin-top:6px;"></p>
+        </div>
+        <div id="email-notif-section">
+          <div class="theme-swatch-group-label">メール通知</div>
+          <p class="theme-modal-hint" style="margin-top:0;">ポータルの「新着お知らせ」に届く内容（承認・確認・タスク・日程アンケートなど）を、メールでも受け取れます。</p>
+          <label style="display:flex; align-items:center; gap:10px; font-size:13.5px; font-weight:700; cursor:pointer; min-height:44px;">
+            <input type="checkbox" id="email-notif-toggle" style="width:20px; height:20px; margin:0;">
+            メールでも受け取る
+          </label>
+          <p class="theme-modal-hint" id="email-notif-status" style="margin-top:2px;"></p>
         </div>
       </div>
     </div>
@@ -6399,19 +6419,58 @@
     return new Date(iso).toLocaleDateString('ja-JP');
   }
 
+  /* 2026-12-14 確認したお知らせを「✖」で消す（自分の分だけ・サーバーからも消える）。 */
+  function deleteNotificationItem(notifId) {
+    var before = notificationsData.slice();
+    notificationsData = notificationsData.filter(function (n) { return n.id !== notifId; });
+    renderNotificationsList();
+    /* ✖はお知らせ一覧を開いている間だけ押せる＝開いた時点で全件既読にしているので、未読は0のまま */
+    updateNotifUnreadBadge(0);
+    fetch('/api/notifications/' + encodeURIComponent(notifId), { method: 'DELETE' }).then(function (r) {
+      if (!r.ok) throw new Error('delete_failed');
+    }).catch(function () {
+      notificationsData = before;
+      renderNotificationsList();
+      window.alert('お知らせを消せませんでした。時間をおいてもう一度お試しください。');
+    });
+  }
+
+  function clearAllNotifications() {
+    if (!notificationsData.length) return;
+    if (!window.confirm('お知らせをすべて消しますか？（元に戻せません）')) return;
+    var before = notificationsData.slice();
+    notificationsData = [];
+    renderNotificationsList();
+    updateNotifUnreadBadge(0);
+    fetch('/api/notifications', { method: 'DELETE' }).then(function (r) {
+      if (!r.ok) throw new Error('delete_failed');
+    }).catch(function () {
+      notificationsData = before;
+      renderNotificationsList();
+      window.alert('お知らせを消せませんでした。時間をおいてもう一度お試しください。');
+    });
+  }
+
   function renderNotificationsList() {
     var list = document.getElementById('notif-panel-list');
     if (!list) return;
+    var clearBtn = document.getElementById('notif-clear-all-btn');
+    if (clearBtn) clearBtn.style.display = notificationsData.length ? '' : 'none';
     if (!notificationsData.length) {
       list.innerHTML = '<p class="notif-panel-empty">お知らせはまだありません。</p>';
       return;
     }
     list.innerHTML = notificationsData.map(function (n) {
-      return '<button type="button" class="notif-item' + (n.isRead ? '' : ' is-unread') + '" data-action="open-notification" data-id="' + esc(n.id) + '" data-url="' + esc(n.url || '') + '">' +
+      return '<div class="notif-row">' +
+        '<button type="button" class="notif-item' + (n.isRead ? '' : ' is-unread') + '" data-action="open-notification" data-id="' + esc(n.id) + '" data-url="' + esc(n.url || '') + '">' +
         '<span class="notif-item-title">' + esc(n.title) + '</span>' +
         (n.body ? '<span class="notif-item-body">' + esc(n.body) + '</span>' : '') +
         '<span class="notif-item-time">' + esc(notifRelativeTime(n.createdAt)) + '</span>' +
-        '</button>';
+        '</button>' +
+        '<button type="button" class="notif-del" data-action="delete-notification" data-id="' + esc(n.id) + '" title="このお知らせを消す" aria-label="このお知らせを消す">' +
+        '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>' +
+        '</button>' +
+        '</div>';
     }).join('');
   }
 
@@ -6459,6 +6518,7 @@
    * documentへのクリックで判定する）。 */
   document.addEventListener('click', function (e) {
     if (!notifPanelOpen) return;
+    if (!document.contains(e.target)) return; // ✖で消して描き直した直後（押した物がもう無い）は閉じない
     if (e.target.closest('#notif-panel') || e.target.closest('#notif-bell-btn')) return;
     closeNotifPanel();
   });
@@ -9555,6 +9615,7 @@
     renderThemeSwatches('theme-accent-swatches', 'accent', currentUser && currentUser.themeAccent);
     renderThemeSwatches('theme-calendar-swatches', 'calendar', currentUser && currentUser.calendarColor);
     initPushNotifUi();
+    updateEmailNotifUi();
     var backdrop = document.getElementById('theme-modal-backdrop');
     if (backdrop) backdrop.classList.add('is-open');
     lockBodyScroll();
@@ -9572,6 +9633,42 @@
     var outputArray = new Uint8Array(rawData.length);
     for (var i = 0; i < rawData.length; i++) outputArray[i] = rawData.charCodeAt(i);
     return outputArray;
+  }
+
+  /* 2026-12-14 メール通知の受け取りを本人が選ぶ（既定は受け取る・users.emailNotifyOff）。 */
+  function updateEmailNotifUi() {
+    var box = document.getElementById('email-notif-toggle');
+    var statusEl = document.getElementById('email-notif-status');
+    if (!box || !currentUser) return;
+    var addr = currentUser.notifyEmail || '';
+    if (!addr) {
+      box.checked = false;
+      box.disabled = true;
+      if (statusEl) statusEl.textContent = '通知用のメールアドレスが登録されていないため、メールは届きません。管理者にアドレスの登録をご依頼ください。';
+      return;
+    }
+    box.disabled = false;
+    box.checked = !currentUser.emailNotifyOff;
+    if (statusEl) statusEl.textContent = box.checked ? ('送り先：' + addr) : 'メールは送りません（ポータルのお知らせには引き続き届きます）。';
+  }
+
+  function toggleEmailNotif(box) {
+    if (!currentUser || !box) return;
+    var off = box.checked ? 0 : 1;
+    var before = currentUser.emailNotifyOff;
+    currentUser.emailNotifyOff = off;
+    updateEmailNotifUi();
+    box.disabled = true;
+    fetch('/api/users/' + encodeURIComponent(currentUser._id), {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ emailNotifyOff: off })
+    }).then(function (r) {
+      if (!r.ok) throw new Error('save_failed');
+    }).catch(function () {
+      currentUser.emailNotifyOff = before;
+      window.alert('メール通知の設定を保存できませんでした。時間をおいてもう一度お試しください。');
+    }).then(function () { updateEmailNotifUi(); });
   }
 
   function initPushNotifUi() {
@@ -14665,6 +14762,8 @@
     else if (action === 'toggle-workflow') { toggleWorkflowPanel(); }
     else if (action === 'toggle-notif-panel') { e.stopPropagation(); toggleNotifPanel(); }
     else if (action === 'open-notification') { openNotificationItem(el.dataset.id, el.dataset.url); }
+    else if (action === 'delete-notification') { deleteNotificationItem(el.dataset.id); }
+    else if (action === 'clear-all-notifications') { clearAllNotifications(); }
     else if (action === 'open-commute') { openCommuteForm(); }
     else if (action === 'open-wf') { openWfOrPlaceholder(el.dataset.scope, el.dataset.name); }
     else if (action === 'commute-step') { commuteGoStep(parseInt(el.dataset.step, 10)); updateCommuteRouteSummary(); }
@@ -14888,6 +14987,7 @@
   });
 
   document.addEventListener('change', function (e) {
+    if (e.target.id === 'email-notif-toggle') { toggleEmailNotif(e.target); return; }
     if (e.target.matches('[data-cal-watch]')) {
       toggleCalWatch(e.target.dataset.calWatch, e.target.checked);
     } else if (e.target.matches('[data-poll-member]')) {

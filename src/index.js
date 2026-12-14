@@ -32,7 +32,7 @@ function isRememberedPrivateGid(creatorId, gid) {
   return !!gid && !!creatorId && PRIVATE_GID_FALLBACK.has(creatorId + '|' + gid);
 }
 
-const USER_EDITABLE_FIELDS = ['department', 'role', 'quickLinks', 'title', 'workflowLastSeenAt', 'themeAccent', 'themeBg', 'calendarColor', 'calendarWatchIds', 'calendarViewMode', 'notifyEmail'];
+const USER_EDITABLE_FIELDS = ['department', 'role', 'quickLinks', 'title', 'workflowLastSeenAt', 'themeAccent', 'themeBg', 'calendarColor', 'calendarWatchIds', 'calendarViewMode', 'notifyEmail', 'emailNotifyOff'];
 
 const PROGRESS_FIELDS = [
   'propertyId', 'progressStatus', 'settlementDate', 'purchaseNo', 'roomNumber', 'companion', 'site', 'notes',
@@ -1551,14 +1551,16 @@ async function sendApprovalRequestEmails(env, recipientUserIds, requestInfo) {
   var ids = (recipientUserIds || []).filter(Boolean);
   if (!ids.length) return;
   var placeholders = ids.map(function () { return '?'; }).join(', ');
-  var stmt = env.DB.prepare('SELECT id, name, notifyEmail FROM users WHERE id IN (' + placeholders + ')');
+  await ensureEmailNotifyColumn(env);
+  var stmt = env.DB.prepare('SELECT id, name, notifyEmail, emailNotifyOff FROM users WHERE id IN (' + placeholders + ')');
   var result;
   try {
     result = await stmt.bind.apply(stmt, ids).all();
   } catch (e) {
     return;
   }
-  var rows = (result.results || []).filter(function (r) { return r.notifyEmail; });
+  /* メール通知を「受け取らない」にした人には送らない（パスワード設定の案内だけは必ず送る） */
+  var rows = (result.results || []).filter(function (r) { return r.notifyEmail && (false || !r.emailNotifyOff); });
   if (!rows.length) return;
   var subject = '【社内ポータル】承認依頼：' + (requestInfo.title || requestInfo.workflowType || '新規申請');
   var bodyText =
@@ -1626,19 +1628,21 @@ async function sendPushToUsers(env, userIds, payload) {
 /* 汎用のメール通知送信（Resend）。sendApprovalRequestEmailsと同じ仕組みだが、
  * 件名・本文を呼び出し側で自由に指定できるようにしたもの（ワークフロー決済済み・
  * タスク完了など、承認依頼以外のメール通知にも使う）。 */
-async function sendNotificationEmails(env, recipientUserIds, subject, bodyText) {
+async function sendNotificationEmails(env, recipientUserIds, subject, bodyText, opts) {
   if (!env.RESEND_API_KEY || !env.RESEND_FROM_EMAIL) return;
   var ids = (recipientUserIds || []).filter(Boolean);
   if (!ids.length) return;
   var placeholders = ids.map(function () { return '?'; }).join(', ');
-  var stmt = env.DB.prepare('SELECT id, name, notifyEmail FROM users WHERE id IN (' + placeholders + ')');
+  await ensureEmailNotifyColumn(env);
+  var stmt = env.DB.prepare('SELECT id, name, notifyEmail, emailNotifyOff FROM users WHERE id IN (' + placeholders + ')');
   var result;
   try {
     result = await stmt.bind.apply(stmt, ids).all();
   } catch (e) {
     return;
   }
-  var rows = (result.results || []).filter(function (r) { return r.notifyEmail; });
+  /* メール通知を「受け取らない」にした人には送らない（パスワード設定の案内だけは必ず送る） */
+  var rows = (result.results || []).filter(function (r) { return r.notifyEmail && ((opts && opts.force) || !r.emailNotifyOff); });
   if (!rows.length) return;
   await Promise.all(rows.map(function (u) {
     return fetch('https://api.resend.com/emails', {
@@ -1666,6 +1670,18 @@ async function sendNotificationEmails(env, recipientUserIds, subject, bodyText) 
  *   task_assigned    : 自分にタスクが割り当てられたとき
  *   task_completed   : 自分が依頼したタスクが完了にされたとき
  * 1人分の作成に失敗しても他の人への作成やメール・プッシュ通知自体には影響させない。 */
+/* 2026-12-14 ポータルのお知らせと同じ内容をメールでも届ける。承認依頼・決済・確認のお願い・
+ * タスク完了は前から別の所でメールを送っているので、二重にならないようそれ以外の種類だけここで送る。 */
+var NOTIFICATION_TYPES_MAILED_HERE = {
+  workflow_confirmed: true,
+  task_assigned: true,
+  poll_created: true,
+  poll_cands_changed: true,
+  poll_fixed: true,
+  poll_due_soon: true
+};
+var PORTAL_ORIGIN = 'https://eight-familia-portal.radixtestchime.workers.dev';
+
 async function createNotifications(env, userIds, type, title, body, url) {
   var ids = (userIds || []).filter(Boolean);
   if (!ids.length) return;
@@ -1676,6 +1692,12 @@ async function createNotifications(env, userIds, type, title, body, url) {
     ).bind(crypto.randomUUID(), uid, type, title, body || '', url || '', now).run()
       .catch(function (e) { /* お知らせの記録失敗は本来の処理に影響させない */ });
   }));
+  if (NOTIFICATION_TYPES_MAILED_HERE[type]) {
+    try {
+      await sendNotificationEmails(env, ids, '【社内ポータル】' + title,
+        (body ? body + '\n\n' : '') + '社内ポータルでご確認ください。\n' + PORTAL_ORIGIN + (url || '/'));
+    } catch (e) { /* 通知メールの失敗は本来の処理に影響させない */ }
+  }
 }
 
 async function withdrawWorkflowRequest(env, id, userId) {
@@ -1702,6 +1724,21 @@ async function withdrawWorkflowRequest(env, id, userId) {
  * 本番のD1へこちらから列を足せないため、初めて使う時にWorker自身が列を足す
  * （migration_051 と同じ中身。既にあれば何もしない）。 */
 var stepLogColumnReady = false;
+
+/* 2026-12-14 メール通知を本人が止められるようにする列（1＝メールを送らない・既定は送る）。
+ * D1をこちらから直接いじれないため、ワークフローの記録と同じく Worker が初回に列を足す。 */
+var emailNotifyColumnReady = false;
+async function ensureEmailNotifyColumn(env) {
+  if (emailNotifyColumnReady) return;
+  try {
+    await env.DB.prepare('SELECT emailNotifyOff FROM users LIMIT 1').first();
+  } catch (e) {
+    try { await env.DB.prepare('ALTER TABLE users ADD COLUMN emailNotifyOff INTEGER NOT NULL DEFAULT 0').run(); } catch (e2) { /* 同時に別の処理が足した等 */ }
+    /* 足せたかを確かめ直す。まだ無ければ「済み」にせず、次の呼び出しでもう一度足す */
+    try { await env.DB.prepare('SELECT emailNotifyOff FROM users LIMIT 1').first(); } catch (e3) { return; }
+  }
+  emailNotifyColumnReady = true;
+}
 async function ensureStepLogColumn(env) {
   if (stepLogColumnReady) return;
   try {
@@ -2225,8 +2262,9 @@ async function handleApi(pathname, request, env, authedUserId) {
 
   if (resource === 'me') {
     if (request.method === 'GET' && !id) {
+      await ensureEmailNotifyColumn(env);
       var meRow = await env.DB.prepare(
-        'SELECT id, name, email, department, role, title, kana, quickLinks, workflowLastSeenAt, themeAccent, themeBg, calendarColor, calendarWatchIds, calendarViewMode FROM users WHERE id = ?'
+        'SELECT id, name, email, notifyEmail, emailNotifyOff, department, role, title, kana, quickLinks, workflowLastSeenAt, themeAccent, themeBg, calendarColor, calendarWatchIds, calendarViewMode FROM users WHERE id = ?'
       ).bind(authedUserId).first();
       if (!meRow) return json({ error: 'not_found' }, 404);
       return json(meRow);
@@ -2460,8 +2498,9 @@ async function handleApi(pathname, request, env, authedUserId) {
       /* パスワードハッシュ・saltそのものはクライアントへ一切返さない。
        * 管理者メニューに「設定済み／未設定」を表示できるよう、有無（真偽値）だけを
        * hasPassword として付け加える。 */
+      await ensureEmailNotifyColumn(env);
       var usersResult = await env.DB.prepare(
-        'SELECT id, name, email, notifyEmail, department, role, title, kana, quickLinks, googleConnectedAt, calendarColor, passwordHash FROM users'
+        'SELECT id, name, email, notifyEmail, emailNotifyOff, department, role, title, kana, quickLinks, googleConnectedAt, calendarColor, passwordHash FROM users'
       ).all();
       var usersOut = (usersResult.results || []).map(function (u) {
         var hasPassword = !!u.passwordHash;
@@ -2501,7 +2540,8 @@ async function handleApi(pathname, request, env, authedUserId) {
           try {
             await sendNotificationEmails(
               env, [id], 'エイトファミリア社内ポータル：パスワード設定のご案内',
-              resetTargetRow.name + '様\n\n社内ポータルのパスワードを設定（再設定）してください。\n下記のリンクから、48時間以内にご自身で新しいパスワードを設定していただけます。\n\n' + setupUrl + '\n\n※このリンクは一度使用するか、48時間が経過すると無効になります。\n心当たりがない場合は、このメールを破棄してください。'
+              resetTargetRow.name + '様\n\n社内ポータルのパスワードを設定（再設定）してください。\n下記のリンクから、48時間以内にご自身で新しいパスワードを設定していただけます。\n\n' + setupUrl + '\n\n※このリンクは一度使用するか、48時間が経過すると無効になります。\n心当たりがない場合は、このメールを破棄してください。',
+              { force: true }
             );
           } catch (e) { /* メール送信に失敗しても、管理者にはリンクを返すため致命的ではない */ }
         }
@@ -2523,6 +2563,10 @@ async function handleApi(pathname, request, env, authedUserId) {
         if (!editorIsAdmin) return json({ error: 'forbidden' }, 403);
       } else if (!isSelfEdit && !editorIsAdmin) {
         return json({ error: 'forbidden' }, 403);
+      }
+      if (field === 'emailNotifyOff') {
+        await ensureEmailNotifyColumn(env);
+        userData[field] = userData[field] ? 1 : 0;
       }
       await env.DB.prepare('UPDATE users SET ' + field + ' = ? WHERE id = ?')
         .bind(userData[field], id).run();
@@ -3526,6 +3570,17 @@ async function handleApi(pathname, request, env, authedUserId) {
     if (request.method === 'PUT' && !id) {
       /* 一覧をまとめて既読にする（お知らせパネルを開いた時など）。 */
       await env.DB.prepare('UPDATE notifications SET isRead = 1 WHERE userId = ? AND isRead = 0')
+        .bind(authedUserId).run();
+      return json({ ok: true });
+    }
+    /* 2026-12-14 確認したお知らせを本人が「✖」で消せるようにする（自分の分だけ）。 */
+    if (request.method === 'DELETE' && id) {
+      await env.DB.prepare('DELETE FROM notifications WHERE id = ? AND userId = ?')
+        .bind(id, authedUserId).run();
+      return json({ ok: true });
+    }
+    if (request.method === 'DELETE' && !id) {
+      await env.DB.prepare('DELETE FROM notifications WHERE userId = ?')
         .bind(authedUserId).run();
       return json({ ok: true });
     }
