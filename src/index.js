@@ -3600,7 +3600,7 @@ async function handleApi(pathname, request, env, authedUserId) {
             var puDel = await syncPortalEventToGoogle(env, 'delete', puOldEventRow, []);
             if (googleDeleteLeftOver(puOldEventRow, puDel)) puGoogleDeleteFailed = true;
           } catch (e) { if (puOldEventRow.googleEventId) puGoogleDeleteFailed = true; }
-          await env.DB.prepare('DELETE FROM portal_events WHERE id = ?').bind(pollRow.fixedEventId).run();
+          await env.DB.prepare('DELETE FROM portal_events WHERE id = ?').bind(pollRow.fixedEventId).run(); await cleanupEventSocial(env, [pollRow.fixedEventId]);
         }
         await env.DB.prepare('UPDATE polls SET fixedEventId = NULL WHERE id = ?').bind(id).run();
       }
@@ -3668,7 +3668,7 @@ async function handleApi(pathname, request, env, authedUserId) {
             var delPollDel = await syncPortalEventToGoogle(env, 'delete', delOldEventRow, []);
             if (googleDeleteLeftOver(delOldEventRow, delPollDel)) delPollGoogleFailed = true;
           } catch (e) { if (delOldEventRow.googleEventId) delPollGoogleFailed = true; }
-          await env.DB.prepare('DELETE FROM portal_events WHERE id = ?').bind(pollRow.fixedEventId).run();
+          await env.DB.prepare('DELETE FROM portal_events WHERE id = ?').bind(pollRow.fixedEventId).run(); await cleanupEventSocial(env, [pollRow.fixedEventId]);
         }
       }
       await env.DB.batch([
@@ -3737,7 +3737,7 @@ async function handleApi(pathname, request, env, authedUserId) {
               var fuDel = await syncPortalEventToGoogle(env, 'delete', fuEventRow, []);
               if (googleDeleteLeftOver(fuEventRow, fuDel)) fuGoogleDeleteFailed = true;
             } catch (e) { if (fuEventRow.googleEventId) fuGoogleDeleteFailed = true; }
-            await env.DB.prepare('DELETE FROM portal_events WHERE id = ?').bind(pollRow.fixedEventId).run();
+            await env.DB.prepare('DELETE FROM portal_events WHERE id = ?').bind(pollRow.fixedEventId).run(); await cleanupEventSocial(env, [pollRow.fixedEventId]);
           }
         }
         await env.DB.prepare('UPDATE polls SET fixedCandId = NULL, fixedEventId = NULL, updatedAt = ? WHERE id = ?')
@@ -3768,7 +3768,7 @@ async function handleApi(pathname, request, env, authedUserId) {
             var fuPrevDel = await syncPortalEventToGoogle(env, 'delete', fuPrevEventRow, []);
             if (googleDeleteLeftOver(fuPrevEventRow, fuPrevDel)) fixGoogleDeleteFailed = true;
           } catch (e) { if (fuPrevEventRow.googleEventId) fixGoogleDeleteFailed = true; }
-          await env.DB.prepare('DELETE FROM portal_events WHERE id = ?').bind(pollRow.fixedEventId).run();
+          await env.DB.prepare('DELETE FROM portal_events WHERE id = ?').bind(pollRow.fixedEventId).run(); await cleanupEventSocial(env, [pollRow.fixedEventId]);
         }
       }
 
@@ -4583,12 +4583,13 @@ async function handleApi(pathname, request, env, authedUserId) {
          * （コードレビュー「速さ」指摘）。まとめてenv.DB.batch()で1回のリクエストに
          * する（D1のbatchはトランザクションとして実行される）。 */
         var reconcileStmts = [];
+        var reconcileGoneIds = [];
         for (var reconcileI = 0; reconcileI < syncedRows.length; reconcileI++) {
           var reconcileRow = syncedRows[reconcileI];
           var gev = googleEventById[reconcileRow.googleEventId];
           if (!gev) {
             if (primaryFetchComplete) {
-              reconcileStmts.push(env.DB.prepare('DELETE FROM portal_events WHERE id = ?').bind(reconcileRow.id));
+              reconcileStmts.push(env.DB.prepare('DELETE FROM portal_events WHERE id = ?').bind(reconcileRow.id)); reconcileGoneIds.push(reconcileRow.id);
             }
             continue;
           }
@@ -4622,6 +4623,7 @@ async function handleApi(pathname, request, env, authedUserId) {
           }
         }
         if (reconcileStmts.length) await env.DB.batch(reconcileStmts);
+        if (reconcileGoneIds.length) await cleanupEventSocial(env, reconcileGoneIds);
       } catch (e) { /* 突き合わせに失敗しても予定取得自体は継続する */ }
       return json({ connected: true, email: calUser.googleEmail, events: events, viewingUserId: viewUserId, viewingUserName: calUser.name, isSelf: viewUserId === authedUserId, privateGoogleEventIds: calPrivateGids });
     }
