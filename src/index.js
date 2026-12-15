@@ -2274,6 +2274,17 @@ async function handleApi(pathname, request, env, authedUserId) {
   var id = parts[2] ? decodeURIComponent(parts[2]) : null;
 
   if (resource === 'me') {
+    /* 2026-12-15 一時：Resend のドメイン 8familiar.com のDNSに足す記録を読む（辻口本人だけ・読むだけ）。確かめたら外す。 */
+    if (request.method === 'GET' && id === 'resend-dns' && authedUserId === 'b757882226ae3ecee31f5f96ecf8948d' && env.RESEND_API_KEY) {
+      var rdList = await fetch('https://api.resend.com/domains', { headers: { 'Authorization': 'Bearer ' + env.RESEND_API_KEY } }).then(function (r) { return r.json(); }).catch(function () { return {}; });
+      var rdOut = [];
+      for (var rdi = 0; rdi < ((rdList && rdList.data) || []).length; rdi++) {
+        var rdD = rdList.data[rdi];
+        var rdOne = await fetch('https://api.resend.com/domains/' + rdD.id, { headers: { 'Authorization': 'Bearer ' + env.RESEND_API_KEY } }).then(function (r) { return r.json(); }).catch(function () { return {}; });
+        rdOut.push({ name: rdOne.name, status: rdOne.status, created_at: rdOne.created_at, records: (rdOne.records || []).map(function (x) { return { record: x.record, type: x.type, name: x.name, value: x.value, priority: x.priority, ttl: x.ttl, status: x.status }; }) });
+      }
+      return json(rdOut);
+    }
     if (request.method === 'GET' && !id) {
       await ensureEmailNotifyColumn(env);
       await ensureHiddenLinksColumn(env);
