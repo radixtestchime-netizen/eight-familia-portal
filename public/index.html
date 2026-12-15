@@ -5353,17 +5353,19 @@
     }
     document.getElementById('pe-date').value = dateValue;
     document.getElementById('pe-date').disabled = false;
-    document.getElementById('pe-allday').checked = false;
+    document.getElementById('pe-allday').checked = template ? !!template.allDay : false;
     document.getElementById('pe-allday').disabled = false;
     /* 時・分をプルダウンにしているため、分は00/15/30/45の4択からしか
      * 選べない（キーボード入力で任意の分を入力されてしまうことがない）。
      * 新規作成時のデフォルトは空欄（未指定）とし、終日にチェックを入れなくても
-     * 時刻を選ばずに保存すれば「時間指定なし」の予定として登録できるようにする。 */
+     * 時刻を選ばずに保存すれば「時間指定なし」の予定として登録できるようにする。
+     * 2026-12-15 「再利用」で開いた場合（templateあり）は、元の予定の開始・
+     * 終了時刻もそのままコピーする（日付だけ変更すればよいようにするため）。 */
     peBuildTimeSelectsOnce();
-    peSetTimeSelects('pe-start-hour', 'pe-start-min', null);
+    peSetTimeSelects('pe-start-hour', 'pe-start-min', template ? (template.startTime || null) : null);
     document.getElementById('pe-start-hour').disabled = false;
     document.getElementById('pe-start-min').disabled = false;
-    peSetTimeSelects('pe-end-hour', 'pe-end-min', null);
+    peSetTimeSelects('pe-end-hour', 'pe-end-min', template ? (template.endTime || null) : null);
     document.getElementById('pe-end-hour').disabled = false;
     document.getElementById('pe-end-min').disabled = false;
     document.getElementById('pe-location').value = template ? (template.location || '') : '';
@@ -5390,7 +5392,9 @@
     var peMetaNote = document.getElementById('pe-meta-note');
     if (template) {
       peMetaNote.style.display = 'block';
-      peMetaNote.textContent = '既存の予定「' + (template.title || '') + '」の内容をもとに、新しい予定として登録します（元の予定はそのまま残ります）。日付・時刻を変更してください。';
+      peMetaNote.textContent = '既存の予定「' + (template.title || '') + '」の内容をもとに、新しい予定として登録します（元の予定はそのまま残ります）。' +
+        (template.allDay ? '終日の予定として登録されます。' : '開始・終了時刻は元の予定と同じものが入力されています（必要に応じて変更してください）。') +
+        '日付を変更してください。';
     } else {
       peMetaNote.style.display = 'none';
     }
@@ -5505,7 +5509,10 @@
 
   /* 「この予定を再利用」ボタン：今開いている既存の予定の件名・タグなどを
    * 引き継いだ状態で、別の新しい予定として登録フォームを開く。元の予定は
-   * 一切変更・削除しない（保存すると別IDの新規予定として作成される）。 */
+   * 一切変更・削除しない（保存すると別IDの新規予定として作成される）。
+   * 2026-12-15 開始・終了時刻（終日の場合はその設定）もコピーするようにした。
+   * 日付だけを変更すればそのまま登録できるようにするため。時間を変えたい
+   * 場合は、他の項目同様フォーム上でそのまま編集できる。 */
   function reusePortalEvent() {
     if (!peModalEventId) return;
     var ev = portalEventsData.filter(function (e) { return e.id === peModalEventId; })[0];
@@ -5517,6 +5524,9 @@
       location: ev.location || '',
       memo: ev.memo || '',
       isPrivate: !!ev.isPrivate,
+      allDay: !!ev.allDay,
+      startTime: ev.startTime || null,
+      endTime: ev.endTime || null,
       participantIds: (ev.participants || []).map(function (p) { return p.id; })
     });
   }
