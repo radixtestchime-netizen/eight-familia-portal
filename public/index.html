@@ -5930,10 +5930,26 @@
     loadCalendarGroup();
   }
   /* 本人を一番上、あとは名前順 */
+  /* スケジュールのグループ表示で、自分の次に並べる順（姓・旧字と新字の両方） */
+  var CAL_GROUP_ORDER = {
+    familife: ['渡邉', '渡辺', '渡邊', '齊藤', '斉藤', '斎藤', '齋藤', '宮東']
+  };
   function calGroupMembers(opt) {
     var selfId = currentUser && currentUser._id;
     var list = usersData.filter(function (u) { return u && u._id && u._id !== selfId && opt.match(u); })
       .sort(function (a, b) { return String(a.name || '').localeCompare(String(b.name || ''), 'ja'); });
+    /* グループごとに決めた並び（姓）。ここに無い人は後ろに名前順で並ぶ */
+    var order = CAL_GROUP_ORDER[opt.key];
+    if (order) {
+      var rank = function (u) {
+        var surname = String(u.name || '').split(/[\s　]+/)[0];
+        var i = order.indexOf(surname);
+        return i === -1 ? order.length : i;
+      };
+      list = list.map(function (u, i) { return { u: u, i: i }; })
+        .sort(function (a, b) { return (rank(a.u) - rank(b.u)) || (a.i - b.i); })
+        .map(function (x) { return x.u; });
+    }
     var self = selfId ? findUser(selfId) : null;
     return (self ? [self] : []).concat(list);
   }
