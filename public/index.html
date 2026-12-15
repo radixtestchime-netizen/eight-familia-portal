@@ -631,6 +631,12 @@
   .mb-edit { margin-top: 6px; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
   .mb-edit input { flex: 1 1 140px; min-width: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; font: inherit; font-size: 16px; background: var(--surface); color: var(--text); }
   .mb-small { padding: 6px 10px; font-size: 12.5px; }
+  .mb-card [data-mb="edit"] { min-height: 44px; }
+  .bb-files a { display: inline-block; padding: 10px 0; }
+  @media (max-width: 420px) {
+    .form-card-foot { flex-wrap: wrap; }
+    .form-card-foot button { white-space: nowrap; }
+  }
   .admin-head { display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 28px; flex-wrap: wrap; gap: 16px; }
   .admin-eyebrow { font-size: 11px; font-weight: 700; color: var(--accent); letter-spacing: 0.04em; margin-bottom: 6px; }
   .admin-head h1 { font-size: 24px; font-weight: 800; color: var(--text); margin: 0 0 6px; }
@@ -7973,7 +7979,7 @@
     },
     '営業部||APOINT申請': {
       /* 2026-12-16 サイボウズの「営業部」APOINT申請と同じ項目（名前は申請者が自動で入る） */
-      notice: 'アポイントを取得したら「APOINTカード」を作成し、申請してください。',
+      notice: 'アポを取ったら「APOINTカード」を作って申請します。',
       fields: [
         { key: 'title', type: 'text', label: '標題' },
         { key: 'applyDate', type: 'date', label: '申請日' },
@@ -15985,6 +15991,8 @@
     $('bb-f-files').innerHTML = formFiles.map(function (f, i) {
       return '<li><span>' + h(f.name) + '</span><small>' + h(size(f.size)) + '</small><button class="btn-text mb-small" type="button" data-bb="unfile" data-i="' + i + '">外す</button></li>';
     }).join('') + (uploading ? '<li><small>ファイルを送っています…（' + uploading + '件）</small></li>' : '');
+    var sb = $('bb-f-save');
+    if (sb) { sb.disabled = uploading > 0; sb.textContent = uploading > 0 ? 'ファイルを送っています…' : (editingId ? '直した内容で保存する' : '書き込む'); }
   }
   function openForm(p) {
     fillCats();
