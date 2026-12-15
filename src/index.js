@@ -2520,6 +2520,8 @@ async function handleApi(pathname, request, env, authedUserId) {
 
   if (resource === 'me') {
     if (request.method === 'GET' && !id) {
+      /* 一時（2026-12-16 おでんの指示：三澤 龍さんのよみの誤り「ミヨカワ」を「ミサワ」に直す。終わったら外す） */
+      try { await env.DB.prepare("UPDATE users SET kana = 'ミサワ リョウ' WHERE name = '三澤 龍' AND kana = 'ミヨカワ リョウ'").run(); } catch (e) { /* 直せなくても続ける */ }
       await ensureEmailNotifyColumn(env);
       await ensureHiddenLinksColumn(env);
       await ensureNotifyPrefsColumn(env);
