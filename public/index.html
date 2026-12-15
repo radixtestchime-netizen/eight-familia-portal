@@ -921,11 +921,17 @@
   .progress-search-sep { font-size: 12px; color: var(--text-faint); padding-bottom: 8px; }
 
   .section-block { border: 1px solid var(--border); border-radius: 14px; margin-top: 22px; overflow: hidden; }
-  .section-block-head { display: flex; align-items: center; gap: 10px; padding: 14px 20px; font-size: 13.5px; font-weight: 800; color: var(--text); border-left: 5px solid var(--border); }
+  .section-block-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 14px 20px; font-size: 13.5px; font-weight: 800; color: var(--text); border-left: 5px solid var(--border); }
+  .section-block-head[data-action="toggle-section-block"] { cursor: pointer; user-select: none; }
   .section-block-head.is-contract { background: var(--green-soft); color: var(--green); border-left-color: var(--green); }
   .section-block-head.is-screening { background: var(--amber-soft); color: var(--amber-text); border-left-color: var(--amber-text); }
   .section-block-head.is-neutral { background: var(--surface-alt); color: var(--text-muted); border-left-color: var(--border); }
   .section-block-head.is-bank { background: var(--accent-soft); color: var(--accent); border-left-color: var(--accent); }
+  .section-block-head-label { display: flex; align-items: center; gap: 8px; }
+  .section-block-count { font-size: 11px; font-weight: 700; opacity: 0.7; }
+  .section-block-chevron { flex-shrink: 0; transition: transform 0.18s ease; }
+  .section-block.is-collapsed .section-block-chevron { transform: rotate(-90deg); }
+  .section-block.is-collapsed .section-block-body { display: none; }
   .section-group-tag { grid-column: 1 / -1; font-size: 11px; font-weight: 700; color: var(--text-faint); letter-spacing: 0.03em; margin: 6px 0 -6px; padding-top: 10px; border-top: 1px solid var(--border-soft); }
   .section-group-tag:first-child { border-top: none; padding-top: 0; margin-top: 0; }
   .section-block-body { padding: 20px; display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 18px 24px; }
@@ -2987,21 +2993,19 @@
           <span style="display:block; font-size:11px; color:var(--text-faint); margin-top:6px;">選択すると、下の「顧客名」欄にお客様の氏名が反映されます。</span>
         </div>
 
-        <!-- 2026-12-15 「基本情報」セクション：ステータス・物件名をこの枠内にまとめる
-             （以前はどちらも枠無しでトップに単独表示していた）。他のセクション
-             （種別・アクセス等）とは異なりデータ項目が固定の2つだけなので、
+        <!-- 2026-12-16 「ステータス」「物件名」は固定2項目のみなので
              PROPERTY2_FIELD_GROUPSの汎用描画は使わず、既存のid（p2f-status／
-             p2f-propertyName）を保ったまま静的HTMLとして section-block に収める。 -->
-        <div class="section-block">
-          <div class="section-block-head is-neutral">基本情報</div>
-          <div class="section-block-body">
-            <div class="field"><label for="p2f-status">ステータス</label>
-              <select id="p2f-status" class="admin-select">
-                <option>販売開始前</option><option>販売中</option><option>登記中</option><option>申込あり</option><option>契約済</option><option>金消済</option><option>販売済</option><option>仕入契約解除</option>
-              </select>
-            </div>
-            <div class="field"><label for="p2f-propertyName">物件名　<span style="color:var(--sun); font-weight:700;">必須</span></label><input id="p2f-propertyName" type="text" placeholder="例：〇〇マンション101号室"></div>
+             p2f-propertyName）を保ったまま静的HTMLのままにしている。ただし表示上は
+             「物件情報」セクション（種別・住所・建物情報・アクセスをまとめた枠）の
+             一番上に入れたいため、buildAllP2Groups() 実行時にこのラッパーの中身を
+             そのセクションの先頭へ移動する（下のJS側コメント参照）。 -->
+        <div id="p2f-basic-fields">
+          <div class="field"><label for="p2f-status">ステータス</label>
+            <select id="p2f-status" class="admin-select">
+              <option>販売開始前</option><option>販売中</option><option>登記中</option><option>申込あり</option><option>契約済</option><option>金消済</option><option>販売済</option><option>仕入契約解除</option>
+            </select>
           </div>
+          <div class="field"><label for="p2f-propertyName">物件名　<span style="color:var(--sun); font-weight:700;">必須</span></label><input id="p2f-propertyName" type="text" placeholder="例：〇〇マンション101号室"></div>
         </div>
 
         <div id="p2-f-groups"></div>
@@ -3011,7 +3015,10 @@
         </div>
 
         <div class="section-block" style="margin-top:22px;">
-          <div class="section-block-head is-bank">マイソク</div>
+          <div class="section-block-head is-bank" data-action="toggle-section-block">
+            <span class="section-block-head-label">マイソク</span>
+            <svg class="section-block-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+          </div>
           <div class="section-block-body">
             <div class="field">
               <label>マイソク（PDFのみアップロード可）</label>
@@ -3770,17 +3777,23 @@
         <div id="cust-f-groups"></div>
 
         <div class="section-block" style="margin-top:22px;">
-          <div class="section-block-head is-bank" style="display:flex; align-items:center; justify-content:space-between;">
-            <span>所有物件の借入情報（複数登録可）</span>
-            <button class="btn-secondary" type="button" data-action="add-property-loan">＋ 借入情報を追加</button>
+          <div class="section-block-head is-bank" data-action="toggle-section-block">
+            <span class="section-block-head-label">所有物件の借入情報（複数登録可）</span>
+            <span style="display:flex; align-items:center; gap:10px;">
+              <button class="btn-secondary" type="button" data-action="add-property-loan">＋ 借入情報を追加</button>
+              <svg class="section-block-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+            </span>
           </div>
           <div class="section-block-body" id="custf-property-loans"></div>
         </div>
 
         <div class="section-block" style="margin-top:22px;">
-          <div class="section-block-head is-bank" style="display:flex; align-items:center; justify-content:space-between;">
-            <span>その他借入情報（複数登録可）</span>
-            <button class="btn-secondary" type="button" data-action="add-other-loan">＋ 借入情報を追加</button>
+          <div class="section-block-head is-bank" data-action="toggle-section-block">
+            <span class="section-block-head-label">その他借入情報（複数登録可）</span>
+            <span style="display:flex; align-items:center; gap:10px;">
+              <button class="btn-secondary" type="button" data-action="add-other-loan">＋ 借入情報を追加</button>
+              <svg class="section-block-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+            </span>
           </div>
           <div class="section-block-body" id="custf-other-loans"></div>
         </div>
@@ -10922,14 +10935,19 @@
      ================================================================ */
 
   /* 汎用の項目グループ描画（PROGRESS_FIELD_GROUPS と同じ考え方。
-     f.opts があればプルダウン、なければテキスト入力／表示になる）。 */
+     f.opts があればプルダウン、なければテキスト入力／表示になる）。
+     2026-12-16 見出しをクリックするとその項目グループを開閉できるようにした
+     （pt-block／進捗管理表と同じ考え方。デフォルトは展開状態のまま）。 */
   function buildDynFieldSection(container, group, mode, attr) {
     var block = document.createElement('div');
     block.className = 'section-block';
     if (group.wrapId) block.id = group.wrapId;
     var head = document.createElement('div');
     head.className = 'section-block-head ' + (group.cls || 'is-neutral');
-    head.textContent = group.label;
+    head.setAttribute('data-action', 'toggle-section-block');
+    head.innerHTML =
+      '<span class="section-block-head-label">' + esc(group.label) + '<span class="section-block-count">' + group.fields.length + '項目</span></span>' +
+      '<svg class="section-block-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>';
     block.appendChild(head);
     var body = document.createElement('div');
     body.className = 'section-block-body';
@@ -10974,19 +10992,18 @@
   var pendingP2AeonMyosokuFile = null;
 
   var PROPERTY2_FIELD_GROUPS = [
-    /* 2026-12-15 旧「基本情報」（種別・郵便番号・住所）を「建物情報」に改称し、
-     * 元々下にあった建物情報（築年月～専有面積合計）をこの中に統合した。
-     * 種別は自由入力だったのをプルダウン（中古区分／新築区分／リノベ・実需）に変更。
-     * アクセスは統合はせず、この「建物情報」の直後に続く独立セクションのまま
-     * 残す（表示順だけをここに合わせて移動）。 */
-    { key: 'basic', label: '建物情報', cls: 'is-neutral', fields: [
+    /* 2026-12-16 旧「基本情報」（種別・郵便番号・住所）・旧「建物情報」
+     * （築年月～専有面積合計）・「アクセス」の3つに分かれていたのを、
+     * 「物件情報」という1つのセクションにまとめた。先頭の「ステータス」
+     * 「物件名」（固定2項目・静的HTML）も buildAllP2Groups() 実行時に
+     * この枠の先頭へ移動して一体化させる。
+     * 種別は自由入力だったのをプルダウン（中古区分／新築区分／リノベ・実需）に変更。 */
+    { key: 'basic', label: '物件情報', cls: 'is-neutral', fields: [
       { k: 'category', l: '種別', opts: ['中古区分', '新築区分', 'リノベ・実需'] },
       { k: 'postalCode', l: '郵便番号' },
       { k: 'address', l: '住所' },
       { k: 'builtDate', l: '築年月' }, { k: 'buildingManager', l: '管理会社' }, { k: 'structure', l: '構造' },
-      { k: 'totalUnits', l: '総戸数' }, { k: 'buildingArea', l: '建物面積' }, { k: 'totalExclusiveArea', l: '専有面積合計' }
-    ]},
-    { key: 'access', label: 'アクセス', cls: 'is-neutral', fields: [
+      { k: 'totalUnits', l: '総戸数' }, { k: 'buildingArea', l: '建物面積' }, { k: 'totalExclusiveArea', l: '専有面積合計' },
       { k: 'railway1', l: '沿線１' }, { k: 'station1', l: '駅１' }, { k: 'walk1', l: '徒歩１（分）' },
       { k: 'railway2', l: '沿線２' }, { k: 'station2', l: '駅２' }, { k: 'walk2', l: '徒歩２（分）' }
     ]},
@@ -11051,6 +11068,21 @@
     if (formContainer) {
       formContainer.innerHTML = '';
       PROPERTY2_FIELD_GROUPS.forEach(function (g) { buildDynFieldSection(formContainer, g, 'form', 'p2'); });
+      /* 「ステータス」「物件名」は固定2項目のみのため静的HTML
+       * （#p2f-basic-fields）のままにしているが、表示上は一番最初の
+       * セクション（「物件情報」）の先頭にまとめたいので、ここで
+       * そのセクションの section-block-body の先頭へ移動する。 */
+      var basicFieldsWrap = document.getElementById('p2f-basic-fields');
+      var firstBody = formContainer.querySelector('.section-block-body');
+      if (basicFieldsWrap && firstBody) {
+        var movedCount = basicFieldsWrap.children.length;
+        var ref = firstBody.firstChild;
+        Array.prototype.slice.call(basicFieldsWrap.children).forEach(function (child) {
+          firstBody.insertBefore(child, ref);
+        });
+        var countEl = formContainer.querySelector('.section-block-count');
+        if (countEl) countEl.textContent = (parseInt(countEl.textContent, 10) + movedCount) + '項目';
+      }
     }
     if (detailContainer) {
       detailContainer.innerHTML = '';
@@ -15060,6 +15092,7 @@
     else if (action === 'toggle-pt-group') { var ptBlock = el.closest('.pt-block'); if (ptBlock) ptBlock.classList.toggle('is-collapsed'); }
     else if (action === 'expand-all-pt') { el.closest('.props-detail-wrap, .form-card').querySelectorAll('.pt-block').forEach(function (b) { b.classList.remove('is-collapsed'); }); }
     else if (action === 'collapse-all-pt') { el.closest('.props-detail-wrap, .form-card').querySelectorAll('.pt-block').forEach(function (b) { b.classList.add('is-collapsed'); }); }
+    else if (action === 'toggle-section-block') { var secBlock = el.closest('.section-block'); if (secBlock) secBlock.classList.toggle('is-collapsed'); }
     else if (action === 'new-vacancy') { openVacancyForm(null); }
     else if (action === 'open-vacancy') { openVacancyDetail(el.dataset.id); }
     else if (action === 'edit-vacancy') { openVacancyForm(el.dataset.id); }
