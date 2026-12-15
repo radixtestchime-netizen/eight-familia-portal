@@ -1308,7 +1308,7 @@
       <div class="block-head">
         <div>
           <h2>タスク管理</h2>
-          <span class="hint">承認待ちの申請、決済予定日が近い（3日前以降）物件・案件に加えて、ご自身で作成・割り当てられたタスクを表示します。「完了」を押すまで表示され続けます。</span>
+          <span class="hint">承認待ちの申請に加えて、ご自身で作成・割り当てられたタスクを表示します。「完了」を押すまで表示され続けます。</span>
         </div>
         <div style="display:flex; gap:10px;">
           <button class="btn-secondary" type="button" data-action="open-task-history-panel">履歴を見る</button>
@@ -13008,6 +13008,9 @@
     return 'あと' + days + '日';
   }
 
+  /* 2026-12-15 要望により、タスク管理からは決済予定日が近い物件・案件の
+   * 自動表示をやめた（renderTaskBoardのallからは外してある）。関数自体は
+   * すぐ元に戻せるよう残してある。 */
   function collectDeadlineTasks() {
     var tasks = [];
     propertiesData.forEach(function (r) {
@@ -13074,7 +13077,7 @@
     }).map(function (r) {
       return { kind: 'approval', label: workflowPendingStepForUser(r, currentUser && currentUser._id) === 'confirm' ? '確認待ち' : '承認待ち', title: (r.title || '（標題なし）') + '／' + (r.applicantName || ''), days: null, action: 'open-wf-approve', id: r.id };
     });
-    var all = collectManualTasks().concat(approvalTasks).concat(collectDeadlineTasks());
+    var all = collectManualTasks().concat(approvalTasks);
     body.innerHTML = all.map(function (t) {
       if (t.kind === 'manual-task') {
         return '<div class="task-row is-manual' + (t.days !== null && t.days < 0 ? ' is-overdue' : '') + '" data-action="open-task-detail" data-id="' + esc(t.id) + '">' +
