@@ -3870,10 +3870,14 @@
   </div>
 </div>
 
-<!-- ワークフロー添付ファイルの「プレビュー」用モーダル。以前は別タブ（target="_blank"）で
-     開いていたが、スマホ・PCブラウザとも「閉じる操作がわかりにくい（戻るボタンしかない）」
-     という声があったため、このアプリ内モーダルで完結させ、明確な「閉じる」ボタンを付ける。
-     approver-picker-modal-backdropと同じ理由でscreen-portalの外に置く。 -->
+<!-- ワークフロー添付ファイルの「プレビュー」用モーダル（現在は未使用）。
+     以前は別タブ（target="_blank"）で開いていたが、スマホ・PCブラウザとも
+     「閉じる操作がわかりにくい（戻るボタンしかない）」という声があったため、
+     一時このアプリ内モーダルで完結させていた。2026-12-15、PDFをもっと大きく
+     見たいという要望を受けて別タブ表示に戻したため、プレビューリンク
+     （renderWfDetailFiles／renderWfResubmitFiles）からは呼ばれなくなった。
+     すぐ元に戻せるよう、モーダル自体とopenFilePreview／closeFilePreviewは
+     残してある。approver-picker-modal-backdropと同じ理由でscreen-portalの外に置く。 -->
 <div class="theme-modal-backdrop" id="file-preview-modal-backdrop" data-action="close-file-preview">
   <div class="theme-modal" data-action="stop" style="width:min(92vw, 820px);">
     <div class="theme-modal-head">
@@ -9383,7 +9387,7 @@
           if (f && typeof f === 'object' && f.id) {
             var fUrl = '/files/wfreq/' + encodeURIComponent(f.id);
             var previewLink = canPreviewFileInline(f)
-              ? '<a href="' + fUrl + '" data-action="open-file-preview" data-url="' + esc(fUrl) + '" data-name="' + esc(f.name || 'ファイル') + '" data-type="' + esc(f.contentType || '') + '" style="text-decoration:underline; font-size:11.5px;">プレビュー</a>'
+              ? '<a href="' + fUrl + '" target="_blank" rel="noopener" style="text-decoration:underline; font-size:11.5px;">プレビュー</a>'
               : '<span style="color:var(--text-faint); font-size:11px;">（この形式はプレビュー非対応）</span>';
             return '<div class="approver-chip"><span>' + esc(f.name || 'ファイル') + '</span>' +
               '<span style="display:flex; gap:12px; align-items:center; flex:none;">' +
@@ -9554,7 +9558,7 @@
       if (f && typeof f === 'object' && f.id) {
         var fUrl = '/files/wfreq/' + encodeURIComponent(f.id);
         var previewLink = canPreviewFileInline(f)
-          ? '<a href="' + fUrl + '" data-action="open-file-preview" data-url="' + esc(fUrl) + '" data-name="' + esc(f.name || 'ファイル') + '" data-type="' + esc(f.contentType || '') + '" style="text-decoration:underline; font-size:11.5px;">プレビュー</a>'
+          ? '<a href="' + fUrl + '" target="_blank" rel="noopener" style="text-decoration:underline; font-size:11.5px;">プレビュー</a>'
           : '<span style="color:var(--text-faint); font-size:11px;">（プレビュー非対応）</span>';
         return '<div class="approver-chip"><span>' + esc(f.name || 'ファイル') + '</span>' +
           '<span style="display:flex; gap:10px; align-items:center; flex:none;">' +
@@ -15222,10 +15226,13 @@
     }
   }
 
-  /* ワークフロー添付ファイルの「プレビュー」モーダル（閉じるボタン付き）。
+  /* ワークフロー添付ファイルの「プレビュー」モーダル（現在は未使用）。
    * 以前は<a target="_blank">で別タブに開いていたが、特にスマホでは別タブ・
    * 別ウィンドウに「閉じるボタン」が見当たらず分かりにくいという報告があったため、
-   * アプリ内モーダルに画像・PDFを表示し、明示的な「✕ 閉じる」ボタンを付けた。 */
+   * 一時アプリ内モーダルに画像・PDFを表示し、明示的な「✕ 閉じる」ボタンを付けていた。
+   * 2026-12-15、PDFを毎回必ず大きく見たいという要望によりプレビューリンクは
+   * 再び<a target="_blank">の別タブ表示へ戻したため、この関数は今は呼ばれない
+   * （すぐ元に戻せるよう残してある）。 */
   function openFilePreview(url, name, contentType) {
     var body = document.getElementById('file-preview-body');
     var titleEl = document.getElementById('file-preview-title');
