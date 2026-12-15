@@ -1268,6 +1268,7 @@
         <p class="pe-meta-note" id="pe-meta-note" style="display:none;"></p>
         <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
           <div style="display:flex; gap:10px;">
+            <button class="btn-text" type="button" id="pe-reuse-btn" data-action="reuse-portal-event" style="display:none;">この予定を再利用</button>
             <button class="btn-text" type="button" id="pe-delete-btn" data-action="delete-portal-event" style="color:var(--sun); display:none;">削除</button>
             <button class="btn-text" type="button" id="pe-delete-series-btn" data-action="delete-portal-event-series" style="color:var(--sun); display:none;">シリーズ全部を削除</button>
           </div>
@@ -4857,12 +4858,16 @@
     unlockBodyScroll();
   }
 
-  function openNewPortalEvent(presetDate) {
+  /* template（任意）を渡すと、「再利用」からの新規登録として、件名・タグなど
+   * 他の予定の内容を引き継いだ状態でこのフォームを開く。日付・時刻だけは
+   * 引き継がず、通常の新規作成と同じ初期値（当日・時間指定なし）にする
+   * （＝「別日別時間で登録」できるようにするため）。元の予定には一切触れない。 */
+  function openNewPortalEvent(presetDate, template) {
     peModalEventId = null;
     peModalReadOnly = false;
     peModalSeriesId = null;
-    document.getElementById('event-modal-title').textContent = '予定を追加';
-    document.getElementById('pe-title').value = '';
+    document.getElementById('event-modal-title').textContent = template ? '予定を再利用して追加' : '予定を追加';
+    document.getElementById('pe-title').value = template ? (template.title || '') : '';
     document.getElementById('pe-title').disabled = false;
     var dateValue;
     if (presetDate) {
@@ -4895,24 +4900,32 @@
     peSetTimeSelects('pe-end-hour', 'pe-end-min', null);
     document.getElementById('pe-end-hour').disabled = false;
     document.getElementById('pe-end-min').disabled = false;
-    document.getElementById('pe-location').value = '';
+    document.getElementById('pe-location').value = template ? (template.location || '') : '';
     document.getElementById('pe-location').disabled = false;
-    document.getElementById('pe-memo').value = '';
+    document.getElementById('pe-memo').value = template ? (template.memo || '') : '';
     document.getElementById('pe-memo').disabled = false;
     updateUrlPreview('pe-location', 'pe-location-links');
     updateUrlPreview('pe-memo', 'pe-memo-links');
-    document.getElementById('pe-private').checked = false;
+    document.getElementById('pe-private').checked = template ? !!template.isPrivate : false;
     document.getElementById('pe-private').disabled = false;
-    renderTagPicker(null, false);
+    renderTagPicker(template ? (template.tag || null) : null, false);
     updatePeTimeRowVisibility();
-    renderParticipantCheckboxes(currentUser ? [currentUser._id] : []);
+    var peReuseParticipantIds = (template && template.participantIds && template.participantIds.length) ? template.participantIds : (currentUser ? [currentUser._id] : []);
+    renderParticipantCheckboxes(peReuseParticipantIds);
     setParticipantCheckboxesDisabled(false);
     document.getElementById('pe-group-buttons').style.display = 'flex';
+    document.getElementById('pe-reuse-btn').style.display = 'none';
     document.getElementById('pe-delete-btn').textContent = '削除';
     document.getElementById('pe-delete-btn').style.display = 'none';
     document.getElementById('pe-delete-series-btn').style.display = 'none';
     document.getElementById('pe-save-btn').style.display = '';
-    document.getElementById('pe-meta-note').style.display = 'none';
+    var peMetaNote = document.getElementById('pe-meta-note');
+    if (template) {
+      peMetaNote.style.display = 'block';
+      peMetaNote.textContent = '既存の予定「' + (template.title || '') + '」の内容をもとに、新しい予定として登録します（元の予定はそのまま残ります）。日付・時刻を変更してください。';
+    } else {
+      peMetaNote.style.display = 'none';
+    }
     /* 新規作成のときだけ、期間指定・毎週登録を選べるようにする。 */
     peBuildRepeatWeekdayChecksOnce();
     peSetRepeatMode('none');
@@ -4979,6 +4992,11 @@
     renderParticipantCheckboxes((ev.participants || []).map(function (p) { return p.id; }));
     setParticipantCheckboxesDisabled(!isCreator);
     document.getElementById('pe-group-buttons').style.display = isCreator ? 'flex' : 'none';
+    /* 「再利用」は、他人が作成した予定や非公開の予定を含め、内容が見えている
+     * 既存の予定であれば誰でも使える（元の予定を編集するわけではなく、自分名義の
+     * 新しい予定を作るだけのため）。非公開で内容が伏せられている（isRedacted）
+     * 予定は、そもそも件名などが取得できていないため再利用の対象外とする。 */
+    document.getElementById('pe-reuse-btn').style.display = ev.isRedacted ? 'none' : '';
     /* 既存の予定を編集するときは、必ずその日だけの単発更新になる
      * （期間指定・毎週登録は新規作成のときだけ選べる）。 */
     document.getElementById('pe-repeat-mode-wrap').style.display = 'none';
@@ -5010,6 +5028,24 @@
       }
     }
     openEventPanel();
+  }
+
+  /* 「この予定を再利用」ボタン：今開いている既存の予定の件名・タグなどを
+   * 引き継いだ状態で、別の新しい予定として登録フォームを開く。元の予定は
+   * 一切変更・削除しない（保存すると別IDの新規予定として作成される）。 */
+  function reusePortalEvent() {
+    if (!peModalEventId) return;
+    var ev = portalEventsData.filter(function (e) { return e.id === peModalEventId; })[0];
+    if (!ev || ev.isRedacted) return;
+    closeEventPanel();
+    openNewPortalEvent(null, {
+      title: ev.title || '',
+      tag: ev.tag || null,
+      location: ev.location || '',
+      memo: ev.memo || '',
+      isPrivate: !!ev.isPrivate,
+      participantIds: (ev.participants || []).map(function (p) { return p.id; })
+    });
   }
 
   function savePortalEvent() {
@@ -12892,6 +12928,7 @@
     else if (action === 'save-portal-event') { savePortalEvent(); }
     else if (action === 'delete-portal-event') { deletePortalEvent(); }
     else if (action === 'delete-portal-event-series') { deletePortalEventSeries(); }
+    else if (action === 'reuse-portal-event') { reusePortalEvent(); }
     else if (action === 'open-property') { openPropertyDetail(el.dataset.id); }
     else if (action === 'new-property') { openPropertyForm(null); }
     else if (action === 'edit-property') { openPropertyForm(el.dataset.id); }
