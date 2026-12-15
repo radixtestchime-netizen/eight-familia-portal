@@ -1310,7 +1310,10 @@
           <h2>タスク管理</h2>
           <span class="hint">承認待ちの申請、決済予定日が近い（3日前以降）物件・案件に加えて、ご自身で作成・割り当てられたタスクを表示します。「完了」を押すまで表示され続けます。</span>
         </div>
-        <button class="btn-primary" type="button" data-action="open-task-panel">＋ タスクを追加</button>
+        <div style="display:flex; gap:10px;">
+          <button class="btn-secondary" type="button" data-action="open-task-history-panel">履歴を見る</button>
+          <button class="btn-primary" type="button" data-action="open-task-panel">＋ タスクを追加</button>
+        </div>
       </div>
       <div class="task-board" id="task-board-body"></div>
       <p class="admin-note" id="task-board-empty" style="display:none;">現在、対応が必要なタスクはありません。</p>
@@ -1764,6 +1767,18 @@
           <button class="btn-secondary" type="button" data-action="close-task-panel">キャンセル</button>
           <button class="btn-primary" type="button" id="task-save-btn" data-action="save-task">保存</button>
         </div>
+      </div>
+    </div>
+
+    <!-- ============ タスクの履歴（完了したタスクの一覧） ============ -->
+    <div class="theme-modal-backdrop" id="task-history-modal-backdrop" data-action="close-task-history-panel">
+      <div class="theme-modal" data-action="stop" style="width:460px;">
+        <div class="theme-modal-head">
+          <h3>タスクの履歴</h3>
+          <button class="icon-btn" type="button" data-action="close-task-history-panel">閉じる</button>
+        </div>
+        <p class="theme-modal-hint" style="margin-top:0;">完了したタスクの一覧です（完了日が新しい順）。行を押すと、そのタスクの作成・変更・完了の記録を確認できます。</p>
+        <div id="task-history-panel-list" style="display:flex; flex-direction:column; gap:6px; max-height:420px; overflow-y:auto;"></div>
       </div>
     </div>
 
@@ -13368,6 +13383,47 @@
     });
   }
 
+  /* ---- タスクの履歴：完了したタスクの一覧（「＋ タスクを追加」の隣の
+   * 「履歴を見る」から開く）。開くたびに /api/tasks を読み直し、完了日が
+   * 新しい順に並べる。行を押すとタスク詳細（作成・変更・完了の記録）を開く。 */
+  function openTaskHistoryPanel() {
+    var backdrop = document.getElementById('task-history-modal-backdrop');
+    if (backdrop) backdrop.classList.add('is-open');
+    var list = document.getElementById('task-history-panel-list');
+    if (list) list.innerHTML = '<span style="color:var(--text-faint); font-size:13px;">読み込み中…</span>';
+    loadTasks().then(renderTaskHistoryPanelList).catch(function () {
+      if (list) list.innerHTML = '<span style="color:var(--text-faint); font-size:13px;">読み込みに失敗しました。</span>';
+    });
+  }
+
+  function renderTaskHistoryPanelList() {
+    var list = document.getElementById('task-history-panel-list');
+    if (!list) return;
+    var done = tasksData.filter(function (t) { return t.status === '完了'; }).slice().sort(function (a, b) {
+      return (b.completedAt || '').localeCompare(a.completedAt || '');
+    });
+    if (!done.length) {
+      list.innerHTML = '<p class="admin-note" style="margin:4px 0 0;">完了したタスクはまだありません。</p>';
+      return;
+    }
+    list.innerHTML = done.map(function (t) {
+      var assigneeNames = (t.assignees || []).map(function (a) { return a.name; }).filter(Boolean).join('・');
+      var subParts = ['依頼者：' + (t.requesterName || '')];
+      if (assigneeNames) subParts.push('担当：' + assigneeNames);
+      subParts.push('完了：' + taskHistoryFormatDate(t.completedAt));
+      return '<div class="task-row" data-action="open-task-history-detail" data-id="' + esc(t.id) + '" style="cursor:pointer;">' +
+        '<span class="task-tag">完了</span>' +
+        '<span class="task-title">' + esc(t.title || '（件名なし）') + '</span>' +
+        '<span class="task-due" style="white-space:nowrap;">' + esc(subParts.join('／')) + '</span>' +
+        '</div>';
+    }).join('');
+  }
+
+  function closeTaskHistoryPanel() {
+    var backdrop = document.getElementById('task-history-modal-backdrop');
+    if (backdrop) backdrop.classList.remove('is-open');
+  }
+
   /* ---- マニュアル（旧：社内Wiki）：フォルダ作成・ファイルアップロードは管理者のみ
    * （バックエンドでも role を確認する）。閲覧・ダウンロードはどなたでも可能。
    * 以前はトップバーに専用の入口があったが、現在は「よく使うリンク」の
@@ -15386,6 +15442,9 @@
     else if (action === 'task-file-remove') { taskRemoveFile(parseInt(el.dataset.idx, 10)); }
     else if (action === 'task-complete') { completeTask(el.dataset.id); }
     else if (action === 'open-task-detail') { openTaskDetail(el.dataset.id); }
+    else if (action === 'open-task-history-panel') { openTaskHistoryPanel(); }
+    else if (action === 'close-task-history-panel') { closeTaskHistoryPanel(); }
+    else if (action === 'open-task-history-detail') { closeTaskHistoryPanel(); openTaskDetail(el.dataset.id); }
     else if (action === 'open-poll-form') { openPollForm(null); }
     else if (action === 'close-poll-form') { closePollForm(); }
     else if (action === 'poll-draft-clear') { pollDraftReset(); }
