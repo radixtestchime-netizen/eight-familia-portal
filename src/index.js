@@ -2763,10 +2763,16 @@ async function handleApi(pathname, request, env, authedUserId) {
       var usersResult = await env.DB.prepare(
         'SELECT id, name, email, notifyEmail, emailNotifyOff, department, role, title, kana, phone, workEmail, quickLinks, googleConnectedAt, calendarColor, passwordHash FROM users'
       ).all();
+      /* 2026-12-16 一般の社員には、他の社員の私用メール・通知先・パスワード設定の有無・個人リンクを返さない
+       * （名簿を作ったことで目に付くため。管理者メニューは管理者だけが使うので管理者には今までどおり返す）。 */
+      var usersViewerIsAdmin = await isAdminUser(env, authedUserId);
       var usersOut = (usersResult.results || []).map(function (u) {
         var hasPassword = !!u.passwordHash;
         delete u.passwordHash;
         u.hasPassword = hasPassword;
+        if (!usersViewerIsAdmin && u.id !== authedUserId) {
+          delete u.email; delete u.notifyEmail; delete u.emailNotifyOff; delete u.hasPassword; delete u.quickLinks;
+        }
         return u;
       });
       return json(usersOut);

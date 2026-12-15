@@ -2420,7 +2420,7 @@
       <!-- step 1 -->
       <div class="form-card wfdyn-step" id="wfdyn-step-1">
         <div id="wfdyn-fields" style="display:flex; flex-direction:column; gap:20px; margin-bottom:28px;"></div>
-        <p style="font-size:11px; color:var(--text-faint); margin:-14px 0 0;">ファイルはドラッグアンドドロップでも添付できます。</p>
+        <p style="font-size:11px; color:var(--text-faint); margin:-14px 0 0; word-break:auto-phrase;">パソコンでは、ファイルを引っぱって入れても添付できます。</p>
         <div class="form-card-foot">
           <button class="btn-text" type="button" data-action="show" data-target="screen-portal">キャンセルする</button>
           <button class="btn-secondary" type="button" data-action="wfdyn-save-draft">下書きに保存する</button>
@@ -2515,7 +2515,7 @@
 
       <div class="progress-search">
         <div class="progress-search-row">
-          <div class="progress-search-field" style="min-width:280px;">
+          <div class="progress-search-field" style="min-width:min(280px, 100%); max-width:100%;">
             <label for="wf-search-keyword">キーワード検索（申請NO・種別・標題・内容・申請者名）</label>
             <input id="wf-search-keyword" type="text" placeholder="例：通勤届　渡辺　R-0001">
           </div>
