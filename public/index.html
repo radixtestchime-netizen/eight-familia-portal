@@ -3881,7 +3881,8 @@
       <button class="icon-btn" type="button" data-action="close-file-preview">✕ 閉じる</button>
     </div>
     <div id="file-preview-body" style="display:flex; align-items:center; justify-content:center; min-height:200px; background:var(--surface-alt); border-radius:10px; overflow:auto;"></div>
-    <div style="display:flex; justify-content:flex-end;">
+    <div style="display:flex; justify-content:flex-end; gap:16px;">
+      <a id="file-preview-newtab" href="#" target="_blank" rel="noopener" style="text-decoration:underline; font-size:12.5px;">新しいタブで大きく開く</a>
       <a id="file-preview-download" href="#" download style="text-decoration:underline; font-size:12.5px;">ダウンロード</a>
     </div>
   </div>
@@ -13415,8 +13416,22 @@
         '<span class="task-tag">完了</span>' +
         '<span class="task-title">' + esc(t.title || '（件名なし）') + '</span>' +
         '<span class="task-due" style="white-space:nowrap;">' + esc(subParts.join('／')) + '</span>' +
+        '<button type="button" class="task-complete-btn" style="color:var(--danger, #b42318); background:color-mix(in srgb, var(--danger, #b42318) 12%, transparent);" data-action="delete-task-history" data-id="' + esc(t.id) + '">削除</button>' +
         '</div>';
     }).join('');
+  }
+
+  /* 完了したタスクの履歴を1件削除する（タスク本体とtask_historyの両方が消える）。
+   * 権限は通常のタスク削除と同じ（依頼者・担当者・管理者のみ、/api/tasks/:id DELETE側で確認）。 */
+  function deleteTaskFromHistory(id) {
+    if (!window.confirm('このタスクの履歴を削除します。\nこの操作は取り消せません。よろしいですか？')) return;
+    fetch('/api/tasks/' + encodeURIComponent(id), { method: 'DELETE' }).then(function (r) {
+      if (!r.ok) throw new Error('delete_failed');
+      tasksData = tasksData.filter(function (t) { return t.id !== id; });
+      renderTaskHistoryPanelList();
+    }).catch(function () {
+      alert('削除できませんでした。時間をおいて再度お試しください。');
+    });
   }
 
   function closeTaskHistoryPanel() {
@@ -15215,8 +15230,10 @@
     var body = document.getElementById('file-preview-body');
     var titleEl = document.getElementById('file-preview-title');
     var dlEl = document.getElementById('file-preview-download');
+    var newTabEl = document.getElementById('file-preview-newtab');
     if (titleEl) titleEl.textContent = name || 'プレビュー';
     if (dlEl) { dlEl.href = url; dlEl.setAttribute('download', name || 'file'); }
+    if (newTabEl) newTabEl.href = url;
     if (body) {
       var isPdf = (contentType || '').toLowerCase().indexOf('application/pdf') === 0;
       body.innerHTML = isPdf
@@ -15445,6 +15462,7 @@
     else if (action === 'open-task-history-panel') { openTaskHistoryPanel(); }
     else if (action === 'close-task-history-panel') { closeTaskHistoryPanel(); }
     else if (action === 'open-task-history-detail') { closeTaskHistoryPanel(); openTaskDetail(el.dataset.id); }
+    else if (action === 'delete-task-history') { deleteTaskFromHistory(el.dataset.id); }
     else if (action === 'open-poll-form') { openPollForm(null); }
     else if (action === 'close-poll-form') { closePollForm(); }
     else if (action === 'poll-draft-clear') { pollDraftReset(); }
