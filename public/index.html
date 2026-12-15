@@ -6715,12 +6715,43 @@
     savePersonalQuickLinks(arr);
   }
 
+  /* 2026-12-15 ファミライフ（保険事業）の人だけに出すリンク。部署が「ファミライフ」の
+   * 社員にだけ、全員共通のリンクの後ろに並べる（ほかの部署の人には出さない）。
+   * 中身はファミライフのMac用ショートカット（Desktop/Mac用ショートカット）と同じ。
+   * 足す・消す・名前を変える時はここを直す。 */
+  var FAMILIFE_QUICK_LINKS = [
+    { title: 'AS-BOX', url: 'https://asbox.irrc.co.jp/' },
+    { title: 'FWD', url: 'https://portal.fwdlife.co.jp/fw/dfw/salesportal/D2010' },
+    { title: 'MCクラウド', url: 'https://expert.money-career.com/' },
+    { title: 'NN', url: 'https://nnlife-jp.my.site.com/nnlinkage/IRIS_Top' },
+    { title: 'RDX勤怠', url: 'https://kintai-chime.jp/attendance_management/daily_approval' },
+    { title: 'RDX経費', url: 'https://all.rdx.otegaru-keihi.jp/login' },
+    { title: 'SJ-NET', url: 'https://jnet.agsys.sjnk.co.jp/logon/' },
+    { title: 'はなさく', url: 'https://www.m.life8739.co.jp/AgencyPortal/AGKT0600' },
+    { title: 'アクサ', url: 'https://alj.agportal.axa.co.jp/' },
+    { title: 'オリックス', url: 'https://ag.orixlife.co.jp/aiautil/menu' },
+    { title: 'クラウドサイト', url: 'https://8familiar.sharepoint.com/sites/8familiarcloud/DocLib11/Forms/AllItems.aspx' },
+    { title: 'セコム損保', url: 'https://www.agent.secom-sonpo.co.jp/Z1/DKSServlet' },
+    { title: 'チャットワーク', url: 'https://www.chatwork.com/#!rid443052964' },
+    { title: 'チューリッヒ', url: 'https://service.zurichlife.co.jp/znavi/home/home.jsp?modal=true' },
+    { title: 'サイボウズ', url: 'https://8familiar.cybozu.com/o/' },
+    { title: 'マニュライフ', url: 'https://solace.manulife.co.jp/solaceweb/distribution-portal' },
+    { title: '弥生会計', url: 'https://myportal.yayoi-kk.co.jp/' },
+    { title: '損保協会', url: 'https://agt.sonpo-shikaku.jp/B1101/SN100120.do' },
+    { title: '日本生命', url: 'https://www.thymn2.nissay.co.jp/akmenu/salsa/auth/open/AgentStart.jsp' },
+    { title: '日本生命管理者用', url: 'https://www.thymn2tfa.nissay.co.jp/akmenu/salsa/auth/open/AgentStart.jsp' },
+    { title: '第一ネオ', url: 'https://neonet.neofirst.co.jp/' }
+  ];
+  function getFamilifeQuickLinks() {
+    return (currentUser && String(currentUser.department || '') === 'ファミライフ') ? FAMILIFE_QUICK_LINKS : [];
+  }
   function renderLinksGrid() {
     var grid = document.getElementById('links-grid');
     if (!grid) return;
     var editing = grid.classList.contains('is-editing');
     var isAdmin = !!(currentUser && currentUser.role === '管理者');
     var combined = getSharedQuickLinks().map(function (l, idx) { return { link: l, shared: true, idx: idx }; })
+      .concat(getFamilifeQuickLinks().map(function (l, idx) { return { link: l, familife: true, idx: idx }; }))
       .concat(getPersonalQuickLinks().map(function (l, idx) { return { link: l, shared: false, idx: idx }; }));
     grid.innerHTML = '';
     combined.forEach(function (entry) {
@@ -6749,7 +6780,9 @@
         el.dataset.target = linkTarget;
       }
       var controlsHtml = '';
-      if (entry.shared) {
+      if (entry.familife) {
+        /* ファミライフだけのリンク：コード側で管理するので画面からは直せない */
+      } else if (entry.shared) {
         /* 全員共通のリンク：表示名の変更だけを管理者に許可する。追加・削除は
          * この画面からは行わない（コード側の既定値として管理する）。 */
         if (isAdmin) {
@@ -6767,7 +6800,7 @@
         controlsHtml +
         '<div class="link-icon">' + (l.icon || GENERIC_LINK_ICON) + '</div>' +
         '<div class="link-title">' + esc(l.title || '（無題）') + '</div>' +
-        (entry.shared ? '' : '<span class="link-badge">個人</span>');
+        ((entry.shared || entry.familife) ? '' : '<span class="link-badge">個人</span>');
       grid.appendChild(el);
     });
     var addTile = document.createElement('button');
