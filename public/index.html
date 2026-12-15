@@ -632,6 +632,17 @@
   .mb-edit input { flex: 1 1 140px; min-width: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; font: inherit; font-size: 16px; background: var(--surface); color: var(--text); }
   .mb-small { padding: 6px 10px; font-size: 12.5px; }
   .mb-card [data-mb="edit"] { min-height: 44px; }
+  .pe-social { border-top: 1px solid var(--border); margin: 6px 0 14px; padding-top: 12px; }
+  .pe-social-head { font-size: 12.5px; font-weight: 700; color: var(--text-muted); margin: 12px 0 4px; }
+  .pe-social textarea { width: 100%; box-sizing: border-box; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--text); font: inherit; font-size: 16px; margin-top: 6px; }
+  .pe-file-label { display: inline-flex; align-items: center; min-height: 40px; padding: 8px 14px; font-size: 13px; cursor: pointer; }
+  .pe-com { border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; margin-bottom: 6px; }
+  .pe-com-meta { font-size: 12px; color: var(--text-muted); display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .pe-com-body { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.7; margin-top: 2px; }
+  .pe-com-body a { color: var(--accent); }
+  .like-btn { min-height: 40px; padding: 6px 14px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: var(--text); font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; }
+  .like-btn.is-on { border-color: var(--accent); color: var(--accent); }
+  .like-names { font-size: 12px; color: var(--text-muted); margin-left: 8px; overflow-wrap: anywhere; }
   .bb-files a { display: inline-block; padding: 10px 0; }
   @media (max-width: 420px) {
     .form-card-foot { flex-wrap: wrap; }
@@ -1705,6 +1716,17 @@
           <span>非公開にする（予定内容を共有しない）<br><span style="font-weight:400; font-size:11px; color:var(--text-faint);">「表示する人を選択」だけで見ている方には、日時のみが「予定あり」として表示され、件名・場所・メモ・参加者は表示されません。</span></span>
         </label>
         <p class="pe-meta-note" id="pe-meta-note" style="display:none;"></p>
+        <div id="pe-social" class="pe-social" style="display:none;">
+          <div class="pe-social-like"><button type="button" class="like-btn" id="pe-like-btn" data-soc="like">いいね！</button><span class="like-names" id="pe-like-names"></span></div>
+          <div class="pe-social-head">添付ファイル</div>
+          <ul class="bb-files" id="pe-files"></ul>
+          <label class="btn-secondary pe-file-label">ファイルを付ける<input type="file" id="pe-file-in" multiple style="display:none;"></label>
+          <div class="pe-social-head">コメント</div>
+          <div id="pe-comments"></div>
+          <textarea id="pe-comment-in" rows="2" maxlength="5000" placeholder="コメントを書く（作った人と参加者にお知らせが届きます）"></textarea>
+          <p class="bb-err" id="pe-social-err" style="display:none;"></p>
+          <div class="bb-btns"><button class="btn-primary mb-small" type="button" data-soc="comment">コメントする</button></div>
+        </div>
         <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
           <div style="display:flex; gap:10px;">
             <button class="btn-text" type="button" id="pe-reuse-btn" data-action="reuse-portal-event" style="display:none;">この予定を再利用</button>
@@ -5509,6 +5531,7 @@
     peModalReadOnly = false;
     peModalSeriesId = null;
     document.getElementById('event-modal-title').textContent = template ? '予定を再利用して追加' : '予定を追加';
+    if (window.peSocialOpen) window.peSocialOpen(null);
     document.getElementById('pe-title').value = template ? (template.title || '') : '';
     document.getElementById('pe-title').disabled = false;
     var dateValue;
@@ -5665,6 +5688,7 @@
       peDeleteSeriesBtn.style.display = 'none';
     }
     document.getElementById('pe-save-btn').style.display = canEdit ? '' : 'none';
+    if (window.peSocialOpen) window.peSocialOpen(ev.isRedacted ? null : ev.id);
     var noteEl = document.getElementById('pe-meta-note');
     if (noteEl) {
       noteEl.style.display = 'block';
@@ -10092,7 +10116,9 @@
     { key: 'poll_cands_changed', l: '日程アンケートの候補が変わりました' },
     { key: 'poll_fixed', l: '日程アンケートの日程が決まりました' },
     { key: 'poll_due_soon', l: '日程アンケートの締切は明日です' },
-    { key: 'event_added', l: '予定に追加されました' }
+    { key: 'event_added', l: '予定に追加されました' },
+    { key: 'event_comment', l: '予定にコメントがありました' },
+    { key: 'bulletin_posted', l: '掲示板に新しい掲示があります' }
   ];
 
   function currentNotifyPrefs() {
@@ -15980,6 +16006,7 @@
         (edited ? '<span>（' + h(day(p.updatedAt)) + 'に更新）</span>' : '') +
         (String(p.source || '').indexOf('cybozu') === 0 ? '<span>サイボウズから移した掲示</span>' : '') + '</div>' +
         (p.body ? '<div class="bb-body">' + linkify(p.body) + '</div>' : '<div style="height:12px"></div>') +
+        '<div class="pe-social-like" style="margin-bottom:14px;"><button type="button" class="like-btn' + (p.likes && p.likes.mine ? ' is-on' : '') + '" data-bb="like" data-id="' + h(p.id) + '">いいね！' + (p.likes && p.likes.count ? ' ' + p.likes.count : '') + '</button><span class="like-names">' + h(p.likes && p.likes.names ? p.likes.names.join('、') : '') + '</span></div>' +
         (files ? '<div class="theme-swatch-group-label">ファイル</div><ul class="bb-files">' + files + '</ul>' : '') +
         (canEdit ? '<div class="bb-btns"><button class="btn-secondary" type="button" data-bb="edit" data-id="' + h(p.id) + '">直す</button><button class="btn-text" type="button" data-bb="del" data-id="' + h(p.id) + '">消す</button></div>' : '');
       $('bb-detail-body').dataset.post = JSON.stringify(p);
@@ -16064,6 +16091,103 @@
       return loadPosts().then(function () { show('list'); });
     }).catch(function () { window.alert('消せませんでした。もう一度お試しください。'); });
   }
+
+  /* ---------- いいね！（予定・掲示） ---------- */
+  function renderLike(btn, namesEl, d) {
+    btn.textContent = 'いいね！' + (d.count ? ' ' + d.count : '');
+    btn.classList.toggle('is-on', !!d.mine);
+    if (namesEl) namesEl.textContent = (d.names || []).join('、');
+  }
+  function toggleLike(type, id, btn, namesEl) {
+    btn.disabled = true;
+    fetch('/api/likes', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetType: type, targetId: id }) })
+      .then(function (r) { if (!r.ok) throw new Error('x'); return r.json(); })
+      .then(function (d) { renderLike(btn, namesEl, d); })
+      .catch(function () { window.alert('いいね！を付けられませんでした。もう一度押してください。'); })
+      .then(function () { btn.disabled = false; });
+  }
+
+  /* ---------- 予定のコメント・添付・いいね！ ---------- */
+  var socEventId = null, socData = null, socGen = 0;
+  function socErr(t) { var el = $('pe-social-err'); el.textContent = t || ''; el.style.display = t ? '' : 'none'; }
+  function socRender() {
+    if (!socData) return;
+    getMe().then(function () {
+      renderLike($('pe-like-btn'), $('pe-like-names'), socData.likes);
+      var isAdm = isAdmin();
+      $('pe-files').innerHTML = socData.files.length ? socData.files.map(function (f) {
+        var canDel = me && (f.uploadedBy === me.id || socData.creatorId === me.id || isAdm);
+        return '<li><a href="/files/eventfile/' + encodeURIComponent(f.id) + '" target="_blank" rel="noopener">' + h(f.fileName) + '</a><small>' + h(size(f.size)) + '・' + h(f.uploadedByName || '') + '</small>' +
+          (canDel ? '<button class="btn-text mb-small" type="button" data-soc="delfile" data-id="' + h(f.id) + '">外す</button>' : '') + '</li>';
+      }).join('') : '<li><small>ありません</small></li>';
+      $('pe-comments').innerHTML = socData.comments.map(function (c) {
+        var canDel = me && (c.authorId === me.id || isAdm);
+        var t = new Date(c.createdAt), j = new Date(t.getTime() + 9 * 3600 * 1000);
+        var when = day(c.createdAt) + ' ' + j.getUTCHours() + ':' + ('0' + j.getUTCMinutes()).slice(-2);
+        return '<div class="pe-com"><div class="pe-com-meta"><strong>' + h(c.authorName || '') + '</strong><span>' + h(when) + '</span>' +
+          (canDel ? '<button class="btn-text mb-small" type="button" data-soc="delcom" data-id="' + h(c.id) + '">消す</button>' : '') + '</div>' +
+          '<div class="pe-com-body">' + linkify(c.body) + '</div></div>';
+      }).join('');
+    });
+  }
+  function socLoad() {
+    var id = socEventId, gen = socGen;
+    return fetch('/api/event-social/' + encodeURIComponent(id)).then(function (r) {
+      if (!r.ok) throw new Error('x');
+      return r.json();
+    }).then(function (d) { if (gen === socGen && id === socEventId) { socData = d; socRender(); } })
+      .catch(function () { if (gen === socGen) socErr('コメント・添付を読み込めませんでした。開き直してください。'); });
+  }
+  window.peSocialOpen = function (eventId) {
+    socGen++; socEventId = eventId || null; socData = null; socErr('');
+    var box = $('pe-social');
+    if (!box) return;
+    box.style.display = socEventId ? '' : 'none';
+    $('pe-comment-in').value = '';
+    $('pe-files').innerHTML = ''; $('pe-comments').innerHTML = ''; $('pe-like-names').textContent = '';
+    $('pe-like-btn').textContent = 'いいね！'; $('pe-like-btn').classList.remove('is-on');
+    if (socEventId) socLoad();
+  };
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-soc]');
+    if (!b || !socEventId) return;
+    var a = b.dataset.soc;
+    if (a === 'like') toggleLike('event', socEventId, b, $('pe-like-names'));
+    else if (a === 'comment') {
+      var body = $('pe-comment-in').value.trim();
+      if (!body) { socErr('コメントを入れてください。'); return; }
+      b.disabled = true; socErr('');
+      var cGen = socGen; /* 送っている間に別の予定を開いたら、その予定の書きかけを消さない */
+      fetch('/api/event-comments', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ eventId: socEventId, body: body }) })
+        .then(function (r) { if (!r.ok) throw new Error('x'); if (cGen === socGen) { $('pe-comment-in').value = ''; return socLoad(); } })
+        .catch(function () { if (cGen === socGen) socErr('コメントを送れませんでした。もう一度押してください。'); })
+        .then(function () { b.disabled = false; });
+    } else if (a === 'delcom' || a === 'delfile') {
+      if (!window.confirm(a === 'delcom' ? 'このコメントを消します。よろしいですか？' : 'このファイルを外します。よろしいですか？')) return;
+      fetch('/api/' + (a === 'delcom' ? 'event-comments/' : 'event-files/') + encodeURIComponent(b.dataset.id), { method: 'DELETE' })
+        .then(function (r) { if (!r.ok) throw new Error('x'); return socLoad(); })
+        .catch(function () { socErr('消せませんでした。もう一度お試しください。'); });
+    }
+  });
+  document.addEventListener('change', function (e) {
+    if (e.target.id !== 'pe-file-in' || !socEventId || !e.target.files || !e.target.files.length) return;
+    var id = socEventId, files = Array.prototype.slice.call(e.target.files);
+    e.target.value = '';
+    socErr('ファイルを送っています…');
+    var chain = Promise.resolve(), failed = [];
+    files.forEach(function (f) {
+      chain = chain.then(function () {
+        if (f.size > 50 * 1024 * 1024) { failed.push(f.name + '（50MBを超えています）'); return; }
+        var fd = new FormData(); fd.append('eventId', id); fd.append('file', f);
+        return fetch('/api/event-files', { method: 'POST', body: fd }).then(function (r) { if (!r.ok) failed.push(f.name); }).catch(function () { failed.push(f.name); });
+      });
+    });
+    chain.then(function () {
+      if (id !== socEventId) return;
+      socErr(failed.length ? '付けられなかったファイル：' + failed.join('、') : '');
+      return socLoad();
+    });
+  });
 
   /* ---------- ユーザー名簿 ---------- */
   function depRank(d) { var i = DEP_ORDER.indexOf(d); return i === -1 ? 99 : i; }
@@ -16158,6 +16282,7 @@
       else if (a === 'back') show('list');
       else if (a === 'edit') { try { openForm(JSON.parse($('bb-detail-body').dataset.post)); } catch (x) { /* 無ければ何もしない */ } }
       else if (a === 'del') del(b.dataset.id);
+      else if (a === 'like') toggleLike('bulletin', b.dataset.id, b, b.nextElementSibling);
       else if (a === 'save') save();
       else if (a === 'unfile') { var gone = formFiles.splice(Number(b.dataset.i), 1)[0]; if (gone) dropFile(gone.id); renderFormFiles(); }
       else if (a === 'cancel') {

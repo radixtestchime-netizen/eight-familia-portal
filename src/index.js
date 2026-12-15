@@ -964,6 +964,56 @@ function parsePortalEventRow(r) {
   return out;
 }
 
+/* ---- 予定のコメント・添付・いいね（2026-12-16 サイボウズで使われていた機能を取り込み） ----
+ * 半年分の予定4,858件のうち、いいね40件（15人）・添付26件（5人）・コメント25件（7人）が使われていた。 */
+var socialSchemaReady = false;
+async function ensureSocialSchema(env) {
+  if (socialSchemaReady) return;
+  try {
+    await env.DB.batch([
+      env.DB.prepare('CREATE TABLE IF NOT EXISTS event_comments (id TEXT PRIMARY KEY, eventId TEXT NOT NULL, authorId TEXT, authorName TEXT, body TEXT NOT NULL, createdAt TEXT NOT NULL)'),
+      env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_event_comments_event ON event_comments(eventId)'),
+      env.DB.prepare('CREATE TABLE IF NOT EXISTS event_files (id TEXT PRIMARY KEY, eventId TEXT NOT NULL, fileName TEXT, size INTEGER, contentType TEXT, uploadedBy TEXT, uploadedByName TEXT, createdAt TEXT NOT NULL)'),
+      env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_event_files_event ON event_files(eventId)'),
+      env.DB.prepare('CREATE TABLE IF NOT EXISTS likes (targetType TEXT NOT NULL, targetId TEXT NOT NULL, userId TEXT NOT NULL, createdAt TEXT NOT NULL, PRIMARY KEY (targetType, targetId, userId))')
+    ]);
+  } catch (e) { /* 同時に別の処理が作った等 */ }
+  try { await env.DB.prepare('SELECT targetId FROM likes LIMIT 1').first(); } catch (e) { return; }
+  socialSchemaReady = true;
+}
+/* その予定の中身（コメント・添付・いいね）を見てよいか。予定の一覧と同じ基準：
+ * 作った人・参加者はいつでも。それ以外は非公開でない予定だけ。 */
+async function loadVisibleEvent(env, eventId, authedUserId) {
+  var row = await env.DB.prepare('SELECT * FROM portal_events WHERE id = ?').bind(eventId).first();
+  if (!row) return null;
+  var ev = parsePortalEventRow(row);
+  var involved = ev.creatorId === authedUserId || ev.participants.some(function (p) { return p.id === authedUserId; });
+  if (!involved && (ev.isPrivate || isRememberedPrivateGid(ev.creatorId, ev.googleEventId))) return null;
+  return ev;
+}
+/* 予定を消した時に、その予定のコメント・添付（R2の実体も）・いいねを片づける */
+async function cleanupEventSocial(env, eventIds) {
+  try {
+    await ensureSocialSchema(env);
+    for (var i = 0; i < eventIds.length; i++) {
+      var files = await env.DB.prepare('SELECT id FROM event_files WHERE eventId = ?').bind(eventIds[i]).all();
+      for (var j = 0; j < (files.results || []).length; j++) {
+        try { await env.MYOSOKU_BUCKET.delete('eventfile/' + files.results[j].id); } catch (e) { /* 実体が消せなくても続ける */ }
+      }
+      await env.DB.batch([
+        env.DB.prepare('DELETE FROM event_files WHERE eventId = ?').bind(eventIds[i]),
+        env.DB.prepare('DELETE FROM event_comments WHERE eventId = ?').bind(eventIds[i]),
+        env.DB.prepare("DELETE FROM likes WHERE targetType = 'event' AND targetId = ?").bind(eventIds[i])
+      ]);
+    }
+  } catch (e) { /* 片づけの失敗は予定の削除に影響させない */ }
+}
+async function likeSummary(env, targetType, targetId, authedUserId) {
+  var rows = await env.DB.prepare('SELECT l.userId, u.name FROM likes l LEFT JOIN users u ON u.id = l.userId WHERE l.targetType = ? AND l.targetId = ? ORDER BY l.createdAt').bind(targetType, targetId).all();
+  var list = rows.results || [];
+  return { count: list.length, mine: list.some(function (r) { return r.userId === authedUserId; }), names: list.map(function (r) { return r.name || ''; }) };
+}
+
 /* ---- 掲示板とユーザー名簿（2026-12-16 サイボウズから取り込み） ----
  * 本番のD1へこちらから表や列を足せないため、初めて使う時にWorker自身が足す
  * （facilities と同じ考え方。既にあれば何もしない）。 */
@@ -1882,7 +1932,7 @@ var NOTIFICATION_TYPE_KEYS = [
   'approval_pending', 'confirm_pending', 'workflow_confirmed', 'workflow_done',
   'task_assigned', 'task_completed',
   'poll_created', 'poll_cands_changed', 'poll_fixed', 'poll_due_soon',
-  'event_added'
+  'event_added', 'event_comment', 'bulletin_posted'
 ];
 /* users.notifyPrefs（JSON文字列）: { "<種類>": { "web": true/false, "email": true/false } }
  * 保存されていない種類・値は、従来通りすべてON（web/emailともに受け取る）として扱う。 */
@@ -4106,6 +4156,97 @@ async function handleApi(pathname, request, env, authedUserId) {
     return json({ error: 'not_found' }, 404);
   }
 
+  if (resource === 'event-social' && request.method === 'GET' && id) {
+    await ensureSocialSchema(env);
+    var esEv = await loadVisibleEvent(env, id, authedUserId);
+    if (!esEv) return json({ error: 'not_found' }, 404);
+    var esCom = await env.DB.prepare('SELECT id, authorId, authorName, body, createdAt FROM event_comments WHERE eventId = ? ORDER BY createdAt').bind(id).all();
+    var esFiles = await env.DB.prepare('SELECT id, fileName, size, contentType, uploadedBy, uploadedByName, createdAt FROM event_files WHERE eventId = ? ORDER BY createdAt').bind(id).all();
+    return json({ comments: esCom.results || [], files: esFiles.results || [], likes: await likeSummary(env, 'event', id, authedUserId), creatorId: esEv.creatorId });
+  }
+  if (resource === 'event-comments') {
+    await ensureSocialSchema(env);
+    if (request.method === 'POST' && !id) {
+      var ecData;
+      try { ecData = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+      var ecBody = String((ecData && ecData.body) || '').trim();
+      if (!ecBody) return json({ error: 'body_required' }, 400);
+      if (ecBody.length > 5000) return json({ error: 'too_long' }, 400);
+      var ecEv = await loadVisibleEvent(env, String(ecData.eventId || ''), authedUserId);
+      if (!ecEv) return json({ error: 'not_found' }, 404);
+      var ecMe = await env.DB.prepare('SELECT name FROM users WHERE id = ?').bind(authedUserId).first();
+      var ecName = (ecMe && ecMe.name) || '';
+      var ecId = crypto.randomUUID();
+      await env.DB.prepare('INSERT INTO event_comments (id, eventId, authorId, authorName, body, createdAt) VALUES (?, ?, ?, ?, ?, ?)')
+        .bind(ecId, ecEv.id, authedUserId, ecName, ecBody, new Date().toISOString()).run();
+      /* 作った人と参加者に知らせる（書いた本人は除く）。メールは送らず、ポータルの新着お知らせだけ */
+      var ecTo = [ecEv.creatorId].concat(ecEv.participants.map(function (p) { return p.id; }))
+        .filter(function (u, i, a) { return u && u !== authedUserId && a.indexOf(u) === i; });
+      try {
+        await createNotifications(env, ecTo, 'event_comment', '予定にコメントがありました',
+          ecName + 'さん：「' + (ecEv.title || '') + '」（' + ecEv.eventDate + '）\n' + ecBody.slice(0, 120), '/');
+      } catch (e) { /* お知らせの失敗はコメントに影響させない */ }
+      return json({ id: ecId });
+    }
+    if (request.method === 'DELETE' && id) {
+      var ecRow = await env.DB.prepare('SELECT authorId FROM event_comments WHERE id = ?').bind(id).first();
+      if (!ecRow) return json({ error: 'not_found' }, 404);
+      if (ecRow.authorId !== authedUserId && !(await isAdminUser(env, authedUserId))) return json({ error: 'forbidden' }, 403);
+      await env.DB.prepare('DELETE FROM event_comments WHERE id = ?').bind(id).run();
+      return json({ ok: true });
+    }
+    return json({ error: 'not_found' }, 404);
+  }
+  if (resource === 'event-files') {
+    await ensureSocialSchema(env);
+    if (request.method === 'POST' && !id) {
+      var efForm;
+      try { efForm = await request.formData(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+      var efFile = efForm.get('file');
+      if (!efFile || typeof efFile.arrayBuffer !== 'function') return json({ error: 'no_file' }, 400);
+      if ((efFile.size || 0) > 50 * 1024 * 1024) return json({ error: 'file_too_large' }, 400);
+      var efEv = await loadVisibleEvent(env, String(efForm.get('eventId') || ''), authedUserId);
+      if (!efEv) return json({ error: 'not_found' }, 404);
+      var efCount = await env.DB.prepare('SELECT COUNT(*) AS n FROM event_files WHERE eventId = ?').bind(efEv.id).first();
+      if (efCount && efCount.n >= 20) return json({ error: 'too_many_files' }, 400);
+      var efMe = await env.DB.prepare('SELECT name FROM users WHERE id = ?').bind(authedUserId).first();
+      var efId = crypto.randomUUID();
+      var efType = efFile.type || 'application/octet-stream';
+      await env.MYOSOKU_BUCKET.put('eventfile/' + efId, efFile.stream(), { httpMetadata: { contentType: efType }, customMetadata: { fileName: efFile.name || 'ファイル', uploadedBy: authedUserId } });
+      await env.DB.prepare('INSERT INTO event_files (id, eventId, fileName, size, contentType, uploadedBy, uploadedByName, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .bind(efId, efEv.id, String(efFile.name || 'ファイル').slice(0, 200), efFile.size || 0, efType.slice(0, 120), authedUserId, (efMe && efMe.name) || '', new Date().toISOString()).run();
+      return json({ id: efId });
+    }
+    if (request.method === 'DELETE' && id) {
+      var efRow = await env.DB.prepare('SELECT f.uploadedBy, e.creatorId FROM event_files f LEFT JOIN portal_events e ON e.id = f.eventId WHERE f.id = ?').bind(id).first();
+      if (!efRow) return json({ error: 'not_found' }, 404);
+      if (efRow.uploadedBy !== authedUserId && efRow.creatorId !== authedUserId && !(await isAdminUser(env, authedUserId))) return json({ error: 'forbidden' }, 403);
+      await env.DB.prepare('DELETE FROM event_files WHERE id = ?').bind(id).run();
+      try { await env.MYOSOKU_BUCKET.delete('eventfile/' + id); } catch (e) { /* 実体が消せなくても記録は消す */ }
+      return json({ ok: true });
+    }
+    return json({ error: 'not_found' }, 404);
+  }
+  if (resource === 'likes' && request.method === 'POST' && !id) {
+    /* いいね！の付け外し（押すたびに切り替え）。予定と掲示に使う */
+    await ensureSocialSchema(env);
+    var lkData;
+    try { lkData = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+    var lkType = String((lkData && lkData.targetType) || ''), lkId = String((lkData && lkData.targetId) || '');
+    if (lkType === 'event') {
+      if (!(await loadVisibleEvent(env, lkId, authedUserId))) return json({ error: 'not_found' }, 404);
+    } else if (lkType === 'bulletin') {
+      await ensureBulletinSchema(env);
+      if (!(await env.DB.prepare('SELECT id FROM bulletins WHERE id = ?').bind(lkId).first())) return json({ error: 'not_found' }, 404);
+    } else {
+      return json({ error: 'invalid_request' }, 400);
+    }
+    var lkHas = await env.DB.prepare('SELECT userId FROM likes WHERE targetType = ? AND targetId = ? AND userId = ?').bind(lkType, lkId, authedUserId).first();
+    if (lkHas) await env.DB.prepare('DELETE FROM likes WHERE targetType = ? AND targetId = ? AND userId = ?').bind(lkType, lkId, authedUserId).run();
+    else await env.DB.prepare('INSERT OR IGNORE INTO likes (targetType, targetId, userId, createdAt) VALUES (?, ?, ?, ?)').bind(lkType, lkId, authedUserId, new Date().toISOString()).run();
+    return json(await likeSummary(env, lkType, lkId, authedUserId));
+  }
+
   if (resource === 'bulletin-files' && request.method === 'POST' && !id) {
     /* 掲示の添付。ワークフロー添付と同じくR2へ置き、/files/bulletin/:id で配る */
     var bfForm;
@@ -4144,7 +4285,9 @@ async function handleApi(pathname, request, env, authedUserId) {
     if (request.method === 'GET' && id) {
       var blRow = await env.DB.prepare('SELECT * FROM bulletins WHERE id = ?').bind(id).first();
       if (!blRow) return json({ error: 'not_found' }, 404);
-      return json(parseBulletinRow(blRow));
+      var blOut = parseBulletinRow(blRow);
+      try { await ensureSocialSchema(env); blOut.likes = await likeSummary(env, 'bulletin', id, authedUserId); } catch (e) { blOut.likes = { count: 0, mine: false, names: [] }; }
+      return json(blOut);
     }
     if ((request.method === 'POST' && !id) || (request.method === 'PUT' && id)) {
       var blData;
@@ -4171,6 +4314,13 @@ async function handleApi(pathname, request, env, authedUserId) {
         var blNewId = crypto.randomUUID();
         await env.DB.prepare('INSERT INTO bulletins (id, title, body, category, authorId, authorName, filesJson, createdAt, updatedAt, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
           .bind(blNewId, blTitle, blBody, blCat, authedUserId, (blAuthor && blAuthor.name) || '', JSON.stringify(blFiles), blNow, blNow, null).run();
+        /* 新しい掲示を、書いた本人以外の全員に知らせる（ポータルの新着お知らせだけ・メールは送らない） */
+        try {
+          var blAll = await env.DB.prepare('SELECT id FROM users').all();
+          var blTo = (blAll.results || []).map(function (r) { return r.id; }).filter(function (u) { return u && u !== authedUserId && u !== 'u1'; });
+          await createNotifications(env, blTo, 'bulletin_posted', '掲示板に新しい掲示があります',
+            ((blAuthor && blAuthor.name) || '') + 'さん：「' + blTitle + '」（' + blCat + '）', '/');
+        } catch (e) { /* お知らせの失敗は掲示に影響させない */ }
         return json({ id: blNewId });
       }
       await env.DB.prepare('UPDATE bulletins SET title = ?, body = ?, category = ?, filesJson = ?, updatedAt = ? WHERE id = ?')
@@ -4185,6 +4335,7 @@ async function handleApi(pathname, request, env, authedUserId) {
       if (blDel.authorId !== authedUserId && !(await isAdminUser(env, authedUserId))) return json({ error: 'forbidden' }, 403);
       await env.DB.prepare('DELETE FROM bulletins WHERE id = ?').bind(id).run();
       await removeUnusedBulletinFiles(env, bulletinFileIds(blDel.filesJson));
+      try { await ensureSocialSchema(env); await env.DB.prepare("DELETE FROM likes WHERE targetType = 'bulletin' AND targetId = ?").bind(id).run(); } catch (e) { /* いいねが残っても見えない */ }
       return json({ ok: true });
     }
     return json({ error: 'not_found' }, 404);
@@ -4846,10 +4997,12 @@ async function handleApi(pathname, request, env, authedUserId) {
         }
         await env.DB.prepare('DELETE FROM portal_events WHERE seriesId = ? AND creatorId = ?')
           .bind(peDelRow.seriesId, authedUserId).run();
+        await cleanupEventSocial(env, peSeriesList.map(function (r) { return r.id; }));
         return json({ ok: true, deletedCount: peSeriesList.length });
       }
       await syncPortalEventToGoogle(env, 'delete', peDelRow, []);
       await env.DB.prepare('DELETE FROM portal_events WHERE id = ?').bind(id).run();
+      await cleanupEventSocial(env, [id]);
       return json({ ok: true });
     }
     return json({ error: 'not_found' }, 404);
@@ -4948,6 +5101,16 @@ async function serveFile(pathname, env, authedUserId) {
     var taskFileName = (taskFileObj.customMetadata && taskFileObj.customMetadata.fileName) || 'file';
     var taskFileHeaders = fileResponseHeaders(taskFileObj.httpMetadata && taskFileObj.httpMetadata.contentType, taskFileName);
     return new Response(taskFileObj.body, { headers: taskFileHeaders });
+  }
+  if (pathname.indexOf('/files/eventfile/') === 0) {
+    var efReqId = decodeURIComponent(pathname.slice('/files/eventfile/'.length));
+    if (!BULLETIN_FILE_ID_RE.test(efReqId)) return new Response('Not found', { status: 404 });
+    await ensureSocialSchema(env);
+    var efMeta = await env.DB.prepare('SELECT eventId, fileName, contentType FROM event_files WHERE id = ?').bind(efReqId).first();
+    if (!efMeta || !(await loadVisibleEvent(env, efMeta.eventId, authedUserId))) return new Response('Not found', { status: 404 });
+    var efObj = await env.MYOSOKU_BUCKET.get('eventfile/' + efReqId);
+    if (!efObj) return new Response('Not found', { status: 404 });
+    return new Response(efObj.body, { headers: fileResponseHeaders(efMeta.contentType, efMeta.fileName || 'file') });
   }
   if (pathname.indexOf('/files/bulletin/') === 0) {
     var bfReqId = decodeURIComponent(pathname.slice('/files/bulletin/'.length));
