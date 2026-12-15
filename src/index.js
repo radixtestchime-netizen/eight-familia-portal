@@ -1752,23 +1752,6 @@ async function ensureHiddenLinksColumn(env) {
   }
   hiddenLinksColumnReady = true;
 }
-/* 2026-12-15 一時：お知らせメールの送り先が空の2人（ファミライフ 宮東・長岡）に、先方から届いた
- * アドレスを1回だけ入れる（空の時だけ）。入ったのを確かめたら、この処理ごと外す。 */
-var oneShotNotifyEmail1215bDone = false;
-async function oneShotNotifyEmail1215b(env) {
-  if (oneShotNotifyEmail1215bDone) return;
-  oneShotNotifyEmail1215bDone = true;
-  var rows = [
-    ['33c96c2d8ea2977cc040cfeb79b9342e', 'kudo@fami-life.com'],
-    ['b917cde79f79befa46e19a6bc708a824', 'nagaoka.t@fami-life.com']
-  ];
-  for (var i = 0; i < rows.length; i++) {
-    try {
-      await env.DB.prepare("UPDATE users SET notifyEmail = ? WHERE id = ? AND (notifyEmail IS NULL OR notifyEmail = '')")
-        .bind(rows[i][1], rows[i][0]).run();
-    } catch (e) { oneShotNotifyEmail1215bDone = false; }
-  }
-}
 async function ensureStepLogColumn(env) {
   if (stepLogColumnReady) return;
   try {
@@ -2294,7 +2277,6 @@ async function handleApi(pathname, request, env, authedUserId) {
     if (request.method === 'GET' && !id) {
       await ensureEmailNotifyColumn(env);
       await ensureHiddenLinksColumn(env);
-      await oneShotNotifyEmail1215b(env);
       var meRow = await env.DB.prepare(
         'SELECT id, name, email, notifyEmail, emailNotifyOff, hiddenQuickLinks, department, role, title, kana, quickLinks, workflowLastSeenAt, themeAccent, themeBg, calendarColor, calendarWatchIds, calendarViewMode FROM users WHERE id = ?'
       ).bind(authedUserId).first();
