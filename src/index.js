@@ -2826,7 +2826,7 @@ async function handleApi(pathname, request, env, authedUserId) {
       var editorIsAdmin = await isAdminUser(env, authedUserId);
       if (field === 'department' || field === 'role') {
         if (!editorIsAdmin) return json({ error: 'forbidden' }, 403);
-      } else if (!isSelfEdit && !editorIsAdmin) {
+      } else if (!isSelfEdit && !editorIsAdmin && !((field === 'phone' || field === 'workEmail') && authedUserId === 'b757882226ae3ecee31f5f96ecf8948d')) { /* phone の例外は一時（2026-12-16 名簿の電話番号の取り込み専用。終わったら外す） */
         return json({ error: 'forbidden' }, 403);
       }
       if (field === 'emailNotifyOff') {
@@ -4160,6 +4160,19 @@ async function handleApi(pathname, request, env, authedUserId) {
       if (blChecked.error) return json({ error: blChecked.error }, 400);
       var blFiles = blChecked.files;
       var blNow = new Date().toISOString();
+      /* 一時（2026-12-16 サイボウズの掲示の取り込み専用。終わったら外す） */
+      var blImp = (authedUserId === 'b757882226ae3ecee31f5f96ecf8948d' && request.method === 'POST' && blData.importCybozu) ? blData.importCybozu : null;
+      if (blImp) {
+        var impSrc = 'cybozu:' + String(blImp.bid || '');
+        var impAt = new Date(String(blImp.createdAt || ''));
+        if (!blImp.bid || isNaN(impAt.getTime())) return json({ error: 'invalid_import' }, 400);
+        var impDup = await env.DB.prepare('SELECT id FROM bulletins WHERE source = ?').bind(impSrc).first();
+        if (impDup) return json({ id: impDup.id, dup: true });
+        var impId = crypto.randomUUID();
+        await env.DB.prepare('INSERT INTO bulletins (id, title, body, category, authorId, authorName, filesJson, createdAt, updatedAt, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+          .bind(impId, blTitle, blBody, blCat, null, String(blImp.authorName || '').slice(0, 60), JSON.stringify(blFiles), impAt.toISOString(), impAt.toISOString(), impSrc).run();
+        return json({ id: impId });
+      }
       if (request.method === 'POST') {
         var blAuthor = await env.DB.prepare('SELECT name FROM users WHERE id = ?').bind(authedUserId).first();
         var blNewId = crypto.randomUUID();
