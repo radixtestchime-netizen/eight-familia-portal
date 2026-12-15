@@ -1992,7 +1992,7 @@
       <div class="admin-head">
         <div>
           <h1>ユーザー名簿</h1>
-          <p>社員の部署・メール・電話番号の一覧です。ご自分の電話番号は「電話番号を変える」から直せます。</p>
+          <p>社員の部署・会社のメール・電話番号の一覧です。ご自分の分は「連絡先を変える」から直せます。</p>
         </div>
       </div>
       <div class="bb-tools">
@@ -15988,6 +15988,7 @@
   }
   function openForm(p) {
     fillCats();
+    dropUnsaved(); /* 前に書きかけで上げたまま離れた添付を片づける（保存済みの物は消さない） */
     editingId = p ? p.id : null;
     formFiles = p ? (p.files || []).slice() : [];
     savedFileIds = formFiles.map(function (f) { return f.id; });
@@ -16042,6 +16043,7 @@
       return r.json();
     }).then(function (d) {
       var id = editingId || d.id;
+      formFiles = []; savedFileIds = []; formGen++; uploading = 0; /* 保存した添付は、この後の片づけで消さない */
       return loadPosts().then(function () { openPost(id); });
     }).catch(function () {
       formError('保存できませんでした。通信の状態を確かめて、もう一度押してください。');
@@ -16099,35 +16101,43 @@
   }
   function card(u) {
     var canEdit = me && (u.id === me.id || isAdmin());
-    var phone = u.phone || '';
-    var phoneHtml;
+    var phone = u.phone || '', mail = u.workEmail || '';
+    var body;
     if (editingPhoneId === u.id) {
-      phoneHtml = '<div class="mb-edit"><input type="tel" id="mb-phone-in" value="' + h(phone) + '" maxlength="30" placeholder="090-1234-5678" aria-label="電話番号">' +
+      body = '<div class="mb-edit"><input type="email" id="mb-mail-in" value="' + h(mail) + '" maxlength="120" placeholder="会社のメール" aria-label="会社のメール"></div>' +
+        '<div class="mb-edit"><input type="tel" id="mb-phone-in" value="' + h(phone) + '" maxlength="30" placeholder="電話 090-1234-5678" aria-label="電話番号">' +
         '<button class="btn-primary mb-small" type="button" data-mb="save" data-id="' + h(u.id) + '">保存</button>' +
         '<button class="btn-text mb-small" type="button" data-mb="cancel">やめる</button></div><p class="bb-err" id="mb-phone-err" style="display:none;"></p>';
     } else {
-      phoneHtml = '<div class="mb-line">電話：' + (phone ? '<a href="tel:' + h(phone.replace(/[^0-9+]/g, '')) + '">' + h(phone) + '</a>' : '<span class="mb-sub">未登録</span>') +
-        (canEdit ? ' <button class="btn-text mb-small" type="button" data-mb="edit" data-id="' + h(u.id) + '">電話番号を変える</button>' : '') + '</div>';
+      body = '<div class="mb-line">メール：' + (mail ? '<a href="mailto:' + h(mail) + '">' + h(mail) + '</a>' : '<span class="mb-sub">未登録</span>') + '</div>' +
+        '<div class="mb-line">電話：' + (phone ? '<a href="tel:' + h(phone.replace(/[^0-9+]/g, '')) + '">' + h(phone) + '</a>' : '<span class="mb-sub">未登録</span>') + '</div>' +
+        (canEdit ? '<button class="btn-text mb-small" type="button" data-mb="edit" data-id="' + h(u.id) + '" style="padding-left:0;">連絡先を変える</button>' : '');
     }
     return '<div class="mb-card"><div class="mb-name">' + h(u.name || '') + '</div>' +
       (u.kana ? '<div class="mb-kana">' + h(u.kana) + '</div>' : '') +
       ((u.title && u.title !== '一般') ? '<div class="mb-sub">' + h(u.title) + '</div>' : '') +
-      '<div class="mb-line">メール：' + (u.email ? '<a href="mailto:' + h(u.email) + '">' + h(u.email) + '</a>' : '<span class="mb-sub">未登録</span>') + '</div>' +
-      phoneHtml + '</div>';
+      body + '</div>';
+  }
+  function putUser(id, field, value) {
+    var body = {}; body[field] = value;
+    return fetch('/api/users/' + encodeURIComponent(id), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      .then(function (r) {
+        if (r.status === 400) throw new Error(field);
+        if (!r.ok) throw new Error('x');
+      });
   }
   function savePhone(id) {
-    var v = $('mb-phone-in').value.trim();
-    fetch('/api/users/' + encodeURIComponent(id), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ phone: v }) })
-      .then(function (r) {
-        if (r.status === 400) throw new Error('fmt');
-        if (!r.ok) throw new Error('x');
-        users.forEach(function (u) { if (u.id === id) u.phone = v.replace(/[０-９]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); }).replace(/[ｰー－―‐]/g, '-') || null; });
-        editingPhoneId = null; renderUsers();
-      }).catch(function (e) {
-        var el = $('mb-phone-err');
-        el.textContent = e.message === 'fmt' ? '数字とハイフンで入れてください（例：090-1234-5678）。' : '保存できませんでした。もう一度押してください。';
-        el.style.display = '';
-      });
+    var v = $('mb-phone-in').value.trim(), m = $('mb-mail-in').value.trim();
+    var u = null; users.forEach(function (x) { if (x.id === id) u = x; });
+    if (!u) return;
+    var jobs = [];
+    if (m !== (u.workEmail || '')) jobs.push(putUser(id, 'workEmail', m).then(function () { u.workEmail = m || null; }));
+    if (v !== (u.phone || '')) jobs.push(putUser(id, 'phone', v).then(function () { u.phone = v.replace(/[０-９]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); }).replace(/[ｰー－―‐]/g, '-') || null; }));
+    Promise.all(jobs).then(function () { editingPhoneId = null; renderUsers(); }).catch(function (e) {
+      var el = $('mb-phone-err');
+      el.textContent = e.message === 'phone' ? '電話は数字とハイフンで入れてください（例：090-1234-5678）。' : e.message === 'workEmail' ? 'メールの形が正しくありません。' : '保存できませんでした。もう一度押してください。';
+      el.style.display = '';
+    });
   }
 
   /* ---------- 押した時 ---------- */
@@ -16167,7 +16177,7 @@
     else if (e.target.id === 'mb-filter-q') renderUsers();
   });
   document.addEventListener('keydown', function (e) {
-    if (e.target.id === 'mb-phone-in' && e.key === 'Enter') { e.preventDefault(); var s = document.querySelector('[data-mb="save"]'); if (s) s.click(); }
+    if ((e.target.id === 'mb-phone-in' || e.target.id === 'mb-mail-in') && e.key === 'Enter') { e.preventDefault(); var s = document.querySelector('[data-mb="save"]'); if (s) s.click(); }
   });
 
   /* 画面が開いた時（タイルから・リロードで戻った時）に読み込む */

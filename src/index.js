@@ -33,7 +33,7 @@ function isRememberedPrivateGid(creatorId, gid) {
   return !!gid && !!creatorId && PRIVATE_GID_FALLBACK.has(creatorId + '|' + gid);
 }
 
-const USER_EDITABLE_FIELDS = ['department', 'role', 'quickLinks', 'title', 'workflowLastSeenAt', 'themeAccent', 'themeBg', 'calendarColor', 'calendarWatchIds', 'calendarViewMode', 'notifyEmail', 'emailNotifyOff', 'hiddenQuickLinks', 'notifyPrefs', 'phone'];
+const USER_EDITABLE_FIELDS = ['department', 'role', 'quickLinks', 'title', 'workflowLastSeenAt', 'themeAccent', 'themeBg', 'calendarColor', 'calendarWatchIds', 'calendarViewMode', 'notifyEmail', 'emailNotifyOff', 'hiddenQuickLinks', 'notifyPrefs', 'phone', 'workEmail'];
 
 const PROGRESS_FIELDS = [
   'propertyId', 'progressStatus', 'settlementDate', 'purchaseNo', 'roomNumber', 'companion', 'site', 'notes',
@@ -984,6 +984,13 @@ async function ensurePhoneColumn(env) {
   } catch (e) {
     try { await env.DB.prepare('ALTER TABLE users ADD COLUMN phone TEXT').run(); } catch (e2) { /* 同時に別の処理が足した等 */ }
     try { await env.DB.prepare('SELECT phone FROM users LIMIT 1').first(); } catch (e3) { return; }
+  }
+  /* 会社のメール（名簿に出す物。ログインやGoogle連携の email とは別） */
+  try {
+    await env.DB.prepare('SELECT workEmail FROM users LIMIT 1').first();
+  } catch (e) {
+    try { await env.DB.prepare('ALTER TABLE users ADD COLUMN workEmail TEXT').run(); } catch (e2) { /* 同時に別の処理が足した等 */ }
+    try { await env.DB.prepare('SELECT workEmail FROM users LIMIT 1').first(); } catch (e3) { return; }
   }
   phoneColumnReady = true;
 }
@@ -2754,7 +2761,7 @@ async function handleApi(pathname, request, env, authedUserId) {
       await ensureEmailNotifyColumn(env);
       await ensurePhoneColumn(env);
       var usersResult = await env.DB.prepare(
-        'SELECT id, name, email, notifyEmail, emailNotifyOff, department, role, title, kana, phone, quickLinks, googleConnectedAt, calendarColor, passwordHash FROM users'
+        'SELECT id, name, email, notifyEmail, emailNotifyOff, department, role, title, kana, phone, workEmail, quickLinks, googleConnectedAt, calendarColor, passwordHash FROM users'
       ).all();
       var usersOut = (usersResult.results || []).map(function (u) {
         var hasPassword = !!u.passwordHash;
@@ -2840,6 +2847,12 @@ async function handleApi(pathname, request, env, authedUserId) {
         var phoneVal = String(userData[field] == null ? '' : userData[field]).replace(/[０-９]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); }).replace(/[ｰー－―‐]/g, '-').trim();
         if (phoneVal.length > 30 || (phoneVal && !/^[0-9+\-() ]+$/.test(phoneVal))) return json({ error: 'invalid_phone' }, 400);
         userData[field] = phoneVal || null;
+      }
+      if (field === 'workEmail') {
+        await ensurePhoneColumn(env);
+        var weVal = String(userData[field] == null ? '' : userData[field]).trim();
+        if (weVal.length > 120 || (weVal && !/^[^\s@<>"']+@[^\s@<>"']+\.[^\s@<>"']+$/.test(weVal))) return json({ error: 'invalid_email' }, 400);
+        userData[field] = weVal || null;
       }
       if (field === 'notifyPrefs') {
         /* 2026-12-20 「新着お知らせ」の項目ごとのメール／ウェブ内設定。
