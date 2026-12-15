@@ -3227,7 +3227,6 @@
         <div class="field"><label>決済予定日</label><div class="pd-value" id="dld-f-dealEndSettlementDate">-</div></div>
         <div class="field"><label>金融機関</label><div class="pd-value" id="dld-f-dealBank">-</div></div>
         <div class="field"><label>仕入サイト</label><div class="pd-value" id="dld-f-dealSourceSite">-</div></div>
-        <div class="field"><label>仕入サイト登録日</label><div class="pd-value" id="dld-f-dealSourceSiteDate">-</div></div>
         <div class="field"><label>販売価格</label><div class="pd-value" id="dld-f-dealPrice">-</div></div>
         <div class="field"><label>販売開始予定日</label><div class="pd-value" id="dld-f-dealSaleStartDate">-</div></div>
         <div class="field"><label>抹消期日</label><div class="pd-value" id="dld-f-dealCancellationDate">-</div></div>
@@ -3287,17 +3286,26 @@
           <div class="field"><label for="dlf-dealEndSettlementDate">エンド決済予定日</label><input id="dlf-dealEndSettlementDate" type="date" min="1900-01-01" max="2100-12-31"></div>
           <div class="field"><label for="dlf-dealBank">金融機関</label><input id="dlf-dealBank" type="text" placeholder="例：〇〇銀行"></div>
           <div class="field"><label for="dlf-dealSourceSite">仕入サイト</label><input id="dlf-dealSourceSite" type="text" placeholder="例：レインズ"></div>
-          <div class="field"><label for="dlf-dealSourceSiteDate">仕入サイト登録日</label><input id="dlf-dealSourceSiteDate" type="date" min="1900-01-01" max="2100-12-31"></div>
           <div class="field"><label for="dlf-dealPrice">販売価格（万円）</label><input id="dlf-dealPrice" type="text" inputmode="numeric" placeholder="例：2,800"></div>
           <div class="field"><label for="dlf-dealSaleStartDate">販売開始予定日</label><input id="dlf-dealSaleStartDate" type="date" min="1900-01-01" max="2100-12-31"></div>
           <div class="field"><label for="dlf-dealCancellationDate">抹消期日</label><input id="dlf-dealCancellationDate" type="text" placeholder="例：2026年12月末"></div>
           <div class="field"><label for="dlf-dealCustomerName">お客様名</label><input id="dlf-dealCustomerName" type="text">
             <select id="dlf-customer-pick" class="admin-select" style="margin-top:8px;"><option value="">顧客マスタから選択</option></select>
           </div>
-          <div class="field"><label for="dlf-dealAssignee">担当</label><input id="dlf-dealAssignee" type="text" placeholder="例：山田 太郎"></div>
+          <div class="field">
+            <label for="dlf-dealAssignee-select">担当</label>
+            <select class="admin-select" id="dlf-dealAssignee-select" data-combo-for="dealAssignee"></select>
+            <input type="text" id="dlf-dealAssignee" placeholder="直接入力" style="margin-top:8px; display:none;">
+          </div>
           <div class="field"><label for="dlf-dealRegistrationStatus">登記状況</label><input id="dlf-dealRegistrationStatus" type="text" placeholder="例：未登記／登記中／登記済"></div>
           <div class="field"><label for="dlf-dealSalesActivity">営業幅</label><input id="dlf-dealSalesActivity" type="text"></div>
-          <div class="field"><label for="dlf-dealManagement">管理</label><input id="dlf-dealManagement" type="text"></div>
+          <div class="field">
+            <label for="dlf-dealManagement-select">管理</label>
+            <select class="admin-select" id="dlf-dealManagement-select" data-combo-for="dealManagement">
+              <option value="">---</option><option>集金代行</option><option>サブリース自社</option><option>サブリース他社</option><option value="__other__">その他（自由入力）</option>
+            </select>
+            <input type="text" id="dlf-dealManagement" placeholder="直接入力" style="margin-top:8px; display:none;">
+          </div>
         </div>
 
         <div id="dl-f-groups"></div>
@@ -11788,7 +11796,6 @@
     document.getElementById('dld-f-dealEndSettlementDate').textContent = formatDate(d.dealEndSettlementDate);
     document.getElementById('dld-f-dealBank').textContent = d.dealBank || '-';
     document.getElementById('dld-f-dealSourceSite').textContent = d.dealSourceSite || '-';
-    document.getElementById('dld-f-dealSourceSiteDate').textContent = formatDate(d.dealSourceSiteDate);
     document.getElementById('dld-f-dealPrice').textContent = formatPrice(d.dealPrice);
     document.getElementById('dld-f-dealSaleStartDate').textContent = formatDate(d.dealSaleStartDate);
     document.getElementById('dld-f-dealCancellationDate').textContent = d.dealCancellationDate || '-';
@@ -11820,12 +11827,32 @@
     editBtn.style.display = propertiesCanEdit ? 'inline-flex' : 'none';
   }
 
+  /* 担当プルダウンの候補者：ユーザー管理の「所属」が営業部で始まる人、
+   * および三澤さん・青木さん（姓で判定）を対象にする。 */
+  function dealAssigneeCandidateUsers() {
+    return usersData.filter(function (u) {
+      if (String(u.department || '').indexOf('営業部') === 0) return true;
+      var surname = String(u.name || '').split(/[\s　]+/)[0];
+      return surname === '三澤' || surname === '青木';
+    });
+  }
+
+  function renderDealAssigneeOptions() {
+    var sel = document.getElementById('dlf-dealAssignee-select');
+    if (!sel) return;
+    var names = dealAssigneeCandidateUsers().map(function (u) { return u.name; }).filter(Boolean);
+    sel.innerHTML = '<option value="">---</option>' + names.map(function (n) {
+      return '<option value="' + esc(n) + '">' + esc(n) + '</option>';
+    }).join('') + '<option value="__other__">その他（自由入力）</option>';
+  }
+
   function openDealForm(propertyId, dealId) {
     editingDealId = dealId || null;
     dealCreatingPropertyId = propertyId || null;
     pendingDealMyosokuFile = null;
     document.getElementById('dlf-error').style.display = 'none';
     renderCustomerPickSelect('dlf-customer-pick');
+    renderDealAssigneeOptions();
     var d = dealId ? findDeal(dealId) : null;
     /* 既にマイソクPDFが登録済みの案件を編集する場合、「未選択」と表示すると
      * PDFが無いように誤解されるため、登録済みであることが分かる表示にする
@@ -11835,25 +11862,28 @@
     document.getElementById('dlf-heading').textContent = d ? '案件の編集' : '案件化：物件の登録';
     document.getElementById('dlf-property-note').textContent = '対象物件：' + ((prop && prop.propertyName) || '（不明）');
     document.getElementById('dlf-save-btn').textContent = d ? '更新する' : '登録する';
+    /* 新規に案件化する場合のみ、物件登録（properties2）側に入力済みの内容を
+     * 初期値として引き継ぐ（既存案件を編集する際は上書きしない）。 */
+    var auto = (!d && prop) ? prop : {};
     document.getElementById('dlf-dealStatus').value = (d && d.dealStatus) || '---';
-    document.getElementById('dlf-dealEndSettlementDate').value = (d && d.dealEndSettlementDate) || '';
-    document.getElementById('dlf-dealBank').value = (d && d.dealBank) || '';
+    document.getElementById('dlf-dealEndSettlementDate').value = (d && d.dealEndSettlementDate) || auto.endSettlementDate || '';
+    document.getElementById('dlf-dealBank').value = (d && d.dealBank) || auto.bank || '';
     document.getElementById('dlf-dealSourceSite').value = (d && d.dealSourceSite) || '';
-    document.getElementById('dlf-dealSourceSiteDate').value = (d && d.dealSourceSiteDate) || '';
     document.getElementById('dlf-dealPrice').value = (d && d.dealPrice != null) ? Math.round(d.dealPrice / 10000).toLocaleString('ja-JP') : '';
-    document.getElementById('dlf-dealSaleStartDate').value = (d && d.dealSaleStartDate) || '';
-    document.getElementById('dlf-dealCancellationDate').value = (d && d.dealCancellationDate) || '';
-    document.getElementById('dlf-dealCustomerName').value = (d && d.dealCustomerName) || '';
-    document.getElementById('dlf-dealAssignee').value = (d && d.dealAssignee) || '';
-    document.getElementById('dlf-dealRegistrationStatus').value = (d && d.dealRegistrationStatus) || '';
-    document.getElementById('dlf-dealSalesActivity').value = (d && d.dealSalesActivity) || '';
-    document.getElementById('dlf-dealManagement').value = (d && d.dealManagement) || '';
+    document.getElementById('dlf-dealSaleStartDate').value = (d && d.dealSaleStartDate) || auto.saleStartDate || '';
+    document.getElementById('dlf-dealCancellationDate').value = (d && d.dealCancellationDate) || auto.cancellationDate || '';
+    document.getElementById('dlf-dealCustomerName').value = (d && d.dealCustomerName) || auto.customerName || '';
+    document.getElementById('dlf-dealAssignee').value = (d && d.dealAssignee) || auto.assignee || '';
+    document.getElementById('dlf-dealRegistrationStatus').value = (d && d.dealRegistrationStatus) || auto.registrationStatus || '';
+    document.getElementById('dlf-dealSalesActivity').value = (d && d.dealSalesActivity) || auto.salesActivity || '';
+    document.getElementById('dlf-dealManagement').value = (d && d.dealManagement) || auto.management || '';
     document.getElementById('dlf-dealNotes').value = (d && d.dealNotes) || '';
     var schedSelect = document.getElementById('dlf-scheduleBankChoice');
     if (schedSelect) schedSelect.value = (d && d.scheduleBankChoice) || '';
     document.querySelectorAll('#dl-f-groups [data-dl-field]').forEach(function (el) {
       el.value = (d && d[el.dataset.dlField]) || '';
     });
+    syncComboSelectsIn(document.getElementById('screen-deal-form'));
     updateScheduleGroupVisibility('form');
     showScreen('screen-deal-form');
   }
@@ -11930,7 +11960,6 @@
       dealEndSettlementDate: document.getElementById('dlf-dealEndSettlementDate').value,
       dealBank: document.getElementById('dlf-dealBank').value.trim(),
       dealSourceSite: document.getElementById('dlf-dealSourceSite').value.trim(),
-      dealSourceSiteDate: document.getElementById('dlf-dealSourceSiteDate').value,
       dealPrice: priceManEn ? Number(priceManEn) * 10000 : null,
       dealSaleStartDate: document.getElementById('dlf-dealSaleStartDate').value,
       dealCancellationDate: document.getElementById('dlf-dealCancellationDate').value.trim(),
