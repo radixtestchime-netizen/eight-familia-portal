@@ -88,7 +88,7 @@ const PROPERTY2_FIELDS = [
   'builtDate', 'buildingManager', 'structure', 'totalUnits', 'buildingArea', 'totalExclusiveArea',
   'roomNumber', 'layout', 'direction', 'exclusiveAreaWall', 'exclusiveAreaRegistry', 'equipment',
   'appraisalBank', 'insightValuation', 'saleStartDate', 'valuationDate', 'salesMargin', 'distributionMargin', 'pocasaMargin', 'valuationAmount',
-  'leaseGuaranteeDocDate', 'keyReceivedDate', 'contractDocReceivedDate',
+  'ownerChangeNotice', 'directDebitForm', 'leaseGuaranteeDocDate', 'keyReceivedDate', 'contractDocReceivedDate',
   'managementFee', 'repairReserveFee', 'managementReserveFee', 'repairReserveFund',
   'propertyTaxLand', 'propertyTaxBuilding', 'cityPlanningTaxLand', 'cityPlanningTaxBuilding', 'totalFixedCityTax',
   'seller', 'broker', 'outsourcingContractor', 'stampDuty',

@@ -3005,10 +3005,10 @@
 
         <!-- 2026-12-16 「ステータス」「物件名」は固定2項目のみなので
              PROPERTY2_FIELD_GROUPSの汎用描画は使わず、既存のid（p2f-status／
-             p2f-propertyName）を保ったまま静的HTMLのままにしている。ただし表示上は
-             「物件情報」セクション（種別・住所・建物情報・アクセスをまとめた枠）の
-             一番上に入れたいため、buildAllP2Groups() 実行時にこのラッパーの中身を
-             そのセクションの先頭へ移動する（下のJS側コメント参照）。 -->
+             p2f-propertyName）を保ったまま静的HTMLのままにしている。表示上は
+             「物件名」を「物件情報」セクションの先頭へ、「ステータス」を
+             2026-12-20の要望により「号室情報」セクションの先頭（号室の前）へ、
+             buildAllP2Groups() 実行時にそれぞれ移動する（下のJS側コメント参照）。 -->
         <div id="p2f-basic-fields">
           <div class="field"><label for="p2f-status">ステータス</label>
             <select id="p2f-status" class="admin-select">
@@ -11021,6 +11021,7 @@
     var block = document.createElement('div');
     block.className = 'section-block';
     if (group.wrapId) block.id = group.wrapId;
+    if (group.key) block.setAttribute('data-group-key', group.key);
     var head = document.createElement('div');
     head.className = 'section-block-head ' + (group.cls || 'is-neutral');
     head.setAttribute('data-action', 'toggle-section-block');
@@ -11146,8 +11147,6 @@
       { k: 'bank', l: '金融機関' },
       { k: 'customerName', l: '顧客名' },
       { k: 'assignee', l: '営業担当' },
-      { k: 'salesActivity', l: '営業幅' },
-      { k: 'management', l: '管理方法' },
       { k: 'registrationStatus', l: '登記状況' }
     ]},
     /* 2026-12-18 「住戸情報」を「号室情報」に改称し、「方角」は削除。
@@ -11172,15 +11171,14 @@
       { k: 'depositGuarantee', l: '敷金・保証金' }, { k: 'otherRentalRelated', l: 'その他賃貸関連' }
     ]},
     { key: 'valuation', label: '評価・販売情報', cls: 'is-neutral', fields: [
-      { k: 'appraisalBank', l: '積算評価金融機関', combo: ['イオン住宅ローンサービス', 'SBJ銀行（ネクスト）', 'SBJ銀行（フル）', 'SBJ銀行（90％）'] }, { k: 'insightValuation', l: 'インサイト評価' },
+      { k: 'appraisalBank', l: '評価金融機関', combo: ['イオン住宅ローンサービス', 'SBJ銀行（ネクスト）', 'SBJ銀行（フル）', 'SBJ銀行（90％）'] }, { k: 'insightValuation', l: 'インサイト評価' },
       { k: 'saleStartDate', l: '販売開始日（この日を過ぎると自動で「販売中」になります）', type: 'date' },
       { k: 'valuationDate', l: '評価取得日（仕入）', type: 'date' },
-      { k: 'sbjStatus', l: 'SBJ販売価格' }, { k: 'aeonStatus', l: 'イオン価格' },
+      { k: 'sbjStatus', l: 'SBJ販売価格' }, { k: 'aeonStatus', l: 'イオン販売価格' },
       { k: 'salesMargin', l: '売買利益' }, { k: 'distributionMargin', l: '流通利益' },
-      { k: 'pocasaMargin', l: 'ポカサ利益' }, { k: 'valuationAmount', l: '評価額' }
-    ]},
-    { key: 'received', label: '受領関連', cls: 'is-neutral', fields: [
-      { k: 'leaseGuaranteeDocDate', l: '賃貸保証書類受領日' }, { k: 'keyReceivedDate', l: '鍵受領日' }, { k: 'contractDocReceivedDate', l: '契約書類受領日' }
+      { k: 'pocasaMargin', l: 'ポカサ利益' },
+      { k: 'salesActivity', l: '営業幅' },
+      { k: 'management', l: '賃貸管理方法', combo: ['集金代行', 'サブリース自社', 'サブリース他社'] }
     ]},
     /* 2026-12-19 「取引関係者」「仕入価格」「契約・書類」の3セクションを
      * 「仕入情報」という1つのセクションにまとめた。元の3項目はそれぞれ
@@ -11194,12 +11192,17 @@
       { k: 'purchaseOutsourcingFee', l: '業務委託費' }, { k: 'purchaseTotalPrice', l: '仕入合計金額' },
       { g: '契約・書類' },
       { k: 'purchaseContractDate', l: '仕入契約日' }, { k: 'purchaseSite', l: '仕入サイト', type: 'date' }, { k: 'purchaseSettlementDate', l: '仕入決済日' },
-      { k: 'registrationType', l: '登記種別' }, { k: 'registrationFlow', l: '登記の流れ', maxlen: 100 },
+      { k: 'registrationType', l: '登記種別' },
       { k: 'scrivenerPurchase1', l: '司法書士（仕入①）' },
       { k: 'scrivenerPurchase2', l: '司法書士（仕入②）' }, { k: 'cancellationDate', l: '抹消期日' },
       { k: 'priorContractExists', l: '先行契約', opts: ['あり', 'なし'] },
       { k: 'thirdPartySale', l: '他人物売買', opts: ['該当', '非該当'] },
+      { k: 'registrationFlow', l: '登記の流れ', maxlen: 100 },
       { k: 'missingDocs', l: '不足書類' }, { k: 'docDeadline', l: '停止条件期日' }
+    ]},
+    { key: 'received', label: '受領関連', cls: 'is-neutral', fields: [
+      { k: 'ownerChangeNotice', l: '所有者変更届' }, { k: 'directDebitForm', l: '口座振替用紙' },
+      { k: 'leaseGuaranteeDocDate', l: '賃貸保証書類受領日' }, { k: 'keyReceivedDate', l: '鍵受領日' }, { k: 'contractDocReceivedDate', l: '契約書類受領日' }
     ]},
     { key: 'borrowing', label: '借入', cls: 'is-neutral', fields: [
       { k: 'borrowingBank', l: '借入銀行' }, { k: 'borrowingAmount', l: '借入金額' }, { k: 'borrowingDeadline', l: '借入期日' },
@@ -11214,19 +11217,29 @@
       formContainer.innerHTML = '';
       PROPERTY2_FIELD_GROUPS.forEach(function (g) { buildDynFieldSection(formContainer, g, 'form', 'p2'); });
       /* 「ステータス」「物件名」は固定2項目のみのため静的HTML
-       * （#p2f-basic-fields）のままにしているが、表示上は一番最初の
-       * セクション（「物件情報」）の先頭にまとめたいので、ここで
-       * そのセクションの section-block-body の先頭へ移動する。 */
+       * （#p2f-basic-fields）のままにしている。「物件名」は表示上
+       * 一番最初のセクション（「物件情報」）の先頭へ、「ステータス」は
+       * 2026-12-20の要望により「号室情報」セクションの先頭（＝「号室」の
+       * 前）へ、それぞれ section-block-body の先頭へ移動する。 */
       var basicFieldsWrap = document.getElementById('p2f-basic-fields');
       var firstBody = formContainer.querySelector('.section-block-body');
-      if (basicFieldsWrap && firstBody) {
-        var movedCount = basicFieldsWrap.children.length;
-        var ref = firstBody.firstChild;
-        Array.prototype.slice.call(basicFieldsWrap.children).forEach(function (child) {
-          firstBody.insertBefore(child, ref);
-        });
-        var countEl = formContainer.querySelector('.section-block-count');
-        if (countEl) countEl.textContent = (parseInt(countEl.textContent, 10) + movedCount) + '項目';
+      var roomBlock = formContainer.querySelector('.section-block[data-group-key="room"]');
+      var roomBody = roomBlock ? roomBlock.querySelector('.section-block-body') : null;
+      if (basicFieldsWrap) {
+        var statusField = document.getElementById('p2f-status');
+        statusField = statusField ? statusField.closest('.field') : null;
+        var nameField = document.getElementById('p2f-propertyName');
+        nameField = nameField ? nameField.closest('.field') : null;
+        if (nameField && firstBody) {
+          firstBody.insertBefore(nameField, firstBody.firstChild);
+          var firstCountEl = formContainer.querySelector('.section-block-count');
+          if (firstCountEl) firstCountEl.textContent = (parseInt(firstCountEl.textContent, 10) + 1) + '項目';
+        }
+        if (statusField && roomBody) {
+          roomBody.insertBefore(statusField, roomBody.firstChild);
+          var roomCountEl = roomBlock.querySelector('.section-block-count');
+          if (roomCountEl) roomCountEl.textContent = (parseInt(roomCountEl.textContent, 10) + 1) + '項目';
+        }
       }
     }
     if (detailContainer) {
