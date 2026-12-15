@@ -1661,6 +1661,52 @@ async function sendNotificationEmails(env, recipientUserIds, subject, bodyText, 
   }));
 }
 
+/* 2026-12-15 メール通知設定画面の「テストメールを送信」ボタン用。
+ * sendNotificationEmails等と違い、こちらは「本番でResendの設定（APIキー・
+ * 送信元ドメイン）が有効になっているか」を本人がその場で確認できるように、
+ * 成功／失敗を黙って握りつぶさず、理由付きで呼び出し元へ返す。
+ * APIキー自体の値は絶対に返さない（設定されているかどうかの真偽値のみ）。 */
+async function sendTestEmailToUser(env, userId) {
+  if (!env.RESEND_API_KEY || !env.RESEND_FROM_EMAIL) {
+    return { ok: false, reason: 'not_configured' };
+  }
+  var row;
+  try {
+    row = await env.DB.prepare('SELECT notifyEmail FROM users WHERE id = ?').bind(userId).first();
+  } catch (e) {
+    return { ok: false, reason: 'lookup_failed' };
+  }
+  if (!row || !row.notifyEmail) {
+    return { ok: false, reason: 'no_address' };
+  }
+  var resendResp;
+  try {
+    resendResp = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        'Authorization': 'Bearer ' + env.RESEND_API_KEY,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        from: env.RESEND_FROM_EMAIL,
+        to: row.notifyEmail,
+        subject: '【社内ポータル】テストメール',
+        text: 'これは社内ポータルの「表示設定」から送信したテストメールです。\nこのメールが届いていれば、タスク・予定などの通知メールも正常に届きます。'
+      })
+    });
+  } catch (e) {
+    return { ok: false, reason: 'network_error' };
+  }
+  var respBodyText = '';
+  try { respBodyText = await resendResp.text(); } catch (e) { /* 読めなくても下の判定には影響しない */ }
+  if (!resendResp.ok) {
+    var detail = respBodyText;
+    try { detail = (JSON.parse(respBodyText) || {}).message || respBodyText; } catch (e2) { /* JSONで無ければそのまま使う */ }
+    return { ok: false, reason: 'resend_error', status: resendResp.status, detail: String(detail || '').slice(0, 300) };
+  }
+  return { ok: true, to: row.notifyEmail };
+}
+
 /* ---- 「新着お知らせ」（ユーザーチップのベルアイコン）----
  * 以下4種類のイベントが起きた対象者ごとに1行ずつ notifications テーブルへ保存する。
  * push通知・メール通知とは別に、アプリを開いている間はこの一覧からも確認できる
@@ -3570,6 +3616,14 @@ async function handleApi(pathname, request, env, authedUserId) {
       url: '/'
     });
     return json({ ok: true });
+  }
+
+  if (resource === 'email-notif-test' && request.method === 'POST' && !id) {
+    /* 設定画面の「テストメールを送信」ボタン用。本番でResendの設定（APIキー・
+     * 送信元ドメイン）が有効になっているかを本人がその場で確認できるよう、
+     * push-testと異なりここでは成功／失敗を理由付きで返す。 */
+    var emailTestResult = await sendTestEmailToUser(env, authedUserId);
+    return json(emailTestResult);
   }
 
   if (resource === 'notifications') {

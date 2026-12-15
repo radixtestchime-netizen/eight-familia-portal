@@ -1258,6 +1258,10 @@
             メールでも受け取る
           </label>
           <p class="theme-modal-hint" id="email-notif-status" style="margin-top:2px;"></p>
+          <div style="margin-top:4px;">
+            <button class="btn-secondary" type="button" id="email-notif-test-btn" data-action="email-notif-test">テストメールを送信</button>
+            <p class="theme-modal-hint" id="email-notif-test-status" style="margin-top:6px;"></p>
+          </div>
         </div>
       </div>
     </div>
@@ -9869,6 +9873,36 @@
     });
   }
 
+  /* 2026-12-15 「テストメールを送信」ボタン。/api/email-notif-testは
+   * push-testと違い成功／失敗を理由付きで返してくるので、本番でResendの
+   * 設定（APIキー・送信元ドメイン）が有効になっているかをその場で確認できる。 */
+  function sendTestEmailNotif() {
+    var statusEl = document.getElementById('email-notif-test-status');
+    var btn = document.getElementById('email-notif-test-btn');
+    if (btn) btn.disabled = true;
+    if (statusEl) statusEl.textContent = '送信しています…';
+    fetch('/api/email-notif-test', { method: 'POST' }).then(function (r) {
+      return r.json().catch(function () { return {}; });
+    }).then(function (result) {
+      if (!statusEl) return;
+      if (result.ok) {
+        statusEl.textContent = '送信しました（宛先：' + (result.to || '') + '）。数分待っても届かない場合は迷惑メールフォルダもご確認ください。';
+      } else if (result.reason === 'not_configured') {
+        statusEl.textContent = '本番にメール送信用の設定（Resend）がまだ登録されていないため、メールは送れません。管理者にご確認ください。';
+      } else if (result.reason === 'no_address') {
+        statusEl.textContent = '通知先メールアドレスが登録されていません。上の欄にアドレスを入力・保存してからもう一度お試しください。';
+      } else if (result.reason === 'resend_error') {
+        statusEl.textContent = '送信に失敗しました（Resendエラー ' + (result.status || '') + '：' + (result.detail || '') + '）。送信元ドメインの設定などをご確認ください。';
+      } else {
+        statusEl.textContent = '送信に失敗しました。時間をおいてもう一度お試しください。';
+      }
+    }).catch(function () {
+      if (statusEl) statusEl.textContent = '送信に失敗しました。時間をおいてもう一度お試しください。';
+    }).then(function () {
+      if (btn) btn.disabled = false;
+    });
+  }
+
   function toggleEmailNotif(box) {
     if (!currentUser || !box) return;
     var off = box.checked ? 0 : 1;
@@ -15171,6 +15205,7 @@
     else if (action === 'push-notif-toggle') { togglePushNotif(); }
     else if (action === 'push-notif-test') { sendTestPushNotif(); }
     else if (action === 'save-email-notif-address') { saveEmailNotifAddress(); }
+    else if (action === 'email-notif-test') { sendTestEmailNotif(); }
     else if (action === 'select-theme') { selectTheme(el.dataset.kind, el.dataset.hex || null); }
     else if (action === 'open-progress') { openProgressDetail(el.dataset.id); }
     else if (action === 'new-progress') { openProgressForm(null); }
