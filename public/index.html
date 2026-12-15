@@ -9874,8 +9874,10 @@
   }
 
   /* 2026-12-15 「テストメールを送信」ボタン。/api/email-notif-testは
-   * push-testと違い成功／失敗を理由付きで返してくるので、本番でResendの
-   * 設定（APIキー・送信元ドメイン）が有効になっているかをその場で確認できる。 */
+   * push-testと違い成功／失敗を理由付きで返してくるので、本番でGmail送信の
+   * 設定（送信元Gmailアドレス・アプリパスワード）が有効になっているかを
+   * その場で確認できる。2026-12-19 送信方式をResendからGmail SMTP
+   * （運用申込書システムと同じcloudflare:sockets方式）に変更。 */
   function sendTestEmailNotif() {
     var statusEl = document.getElementById('email-notif-test-status');
     var btn = document.getElementById('email-notif-test-btn');
@@ -9888,11 +9890,11 @@
       if (result.ok) {
         statusEl.textContent = '送信しました（宛先：' + (result.to || '') + '）。数分待っても届かない場合は迷惑メールフォルダもご確認ください。';
       } else if (result.reason === 'not_configured') {
-        statusEl.textContent = '本番にメール送信用の設定（Resend）がまだ登録されていないため、メールは送れません。管理者にご確認ください。';
+        statusEl.textContent = '本番にメール送信用の設定（送信元Gmailアドレス・アプリパスワード）がまだ登録されていないため、メールは送れません。管理者にご確認ください。';
       } else if (result.reason === 'no_address') {
         statusEl.textContent = '通知先メールアドレスが登録されていません。上の欄にアドレスを入力・保存してからもう一度お試しください。';
-      } else if (result.reason === 'resend_error') {
-        statusEl.textContent = '送信に失敗しました（Resendエラー ' + (result.status || '') + '：' + (result.detail || '') + '）。送信元ドメインの設定などをご確認ください。';
+      } else if (result.reason === 'smtp_error') {
+        statusEl.textContent = '送信に失敗しました（' + (result.detail || '') + '）。送信元Gmailアカウントのアプリパスワードなどをご確認ください。';
       } else {
         statusEl.textContent = '送信に失敗しました。時間をおいてもう一度お試しください。';
       }

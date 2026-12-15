@@ -6,6 +6,7 @@
  *  - プッシュ通知（Web Push／VAPID）の送信
  */
 import webpush from 'web-push';
+import { connect } from 'cloudflare:sockets';
 
 const PROPERTY_FIELDS = [
   'status', 'endSettlementDate', 'bank', 'propertyName', 'sourceSite',
@@ -1540,14 +1541,104 @@ async function insertWorkflowRequest(env, id, data, applicantId) {
   };
 }
 
-/* 承認依頼メール通知：Resend（https://resend.com）のAPIを使って送信する。
- * env.RESEND_API_KEY（シークレット）・env.RESEND_FROM_EMAIL（Resendで検証済みの
- * 送信ドメインの送信元アドレス）のどちらかが未設定の場合は、何もせず静かに
- * 終了する（未設定の間も申請自体は従来どおり問題なく動作させるため）。
- * 送信に失敗しても申請の作成自体は既に完了しているため、ここでの失敗は
- * 握りつぶして申請処理に影響させない。 */
+/* メール送信の実体：Gmail（SMTP・465番ポート／TLS）への直接送信。
+ * 2026-12-19 Resend（メール配信サービス経由）をやめ、社内の別Worker
+ * 「運用申込書システム（unyo-moshikomi）」で実際に動いているのと同じ方式
+ * （cloudflare:socketsでsmtp.gmail.comへ直接TCP接続し、SMTP AUTH LOGINで
+ * ログインして送信）に統一した。env.GMAIL_USER（送信元Gmailアドレス）・
+ * env.GMAIL_APP_PASSWORD（Googleアカウントのアプリパスワード、シークレット）
+ * のどちらかが未設定の場合は { ok:false, error:'not_configured' } を返す。
+ * 呼び出し側（通知メール本体の処理）は、この関数の失敗を握りつぶして
+ * 本来の処理（申請作成・タスク割り当て等）には影響させない。 */
+async function sendGmailSmtp(env, opts) {
+  var to = opts.to;
+  var subject = opts.subject;
+  var text = opts.text;
+  if (!env.GMAIL_USER || !env.GMAIL_APP_PASSWORD) {
+    return { ok: false, error: 'not_configured' };
+  }
+  var socket;
+  try {
+    socket = connect({ hostname: 'smtp.gmail.com', port: 465 }, { secureTransport: 'on' });
+    var writer = socket.writable.getWriter();
+    var reader = socket.readable.getReader();
+    var encoder = new TextEncoder();
+    var decoder = new TextDecoder();
+    var buffer = '';
+    var readResponse = async function () {
+      while (true) {
+        var lines = buffer.split('\r\n').filter(Boolean);
+        var last = lines[lines.length - 1];
+        if (last && /^\d{3} /.test(last)) {
+          var codeMatch = buffer.match(/^(\d{3})/);
+          var code = codeMatch ? parseInt(codeMatch[1], 10) : 0;
+          var consumed = buffer;
+          buffer = '';
+          return { code: code, text: consumed };
+        }
+        var r = await reader.read();
+        if (r.done) throw new Error('connection closed unexpectedly');
+        buffer += decoder.decode(r.value, { stream: true });
+      }
+    };
+    var cmd = async function (command, expectCode) {
+      await writer.write(encoder.encode(command + '\r\n'));
+      var res = await readResponse();
+      if (expectCode && String(res.code).indexOf(String(expectCode)) !== 0) {
+        throw new Error('"' + command.split(' ')[0] + '" -> ' + res.code + ' ' + res.text.trim().slice(0, 300));
+      }
+      return res;
+    };
+    var greeting = await readResponse();
+    if (greeting.code !== 220) throw new Error('unexpected greeting ' + greeting.code);
+    await cmd('EHLO workers.dev', 250);
+    await cmd('AUTH LOGIN', 334);
+    await cmd(btoa(env.GMAIL_USER), 334);
+    await cmd(btoa(env.GMAIL_APP_PASSWORD), 235);
+    await cmd('MAIL FROM:<' + env.GMAIL_USER + '>', 250);
+    await cmd('RCPT TO:<' + to + '>', 25);
+    await cmd('DATA', 354);
+    var textB64 = smtpWrapBase64(Buffer.from(text, 'utf-8').toString('base64'));
+    var message = [
+      'From: ' + smtpEncodeMimeWord(env.GMAIL_SENDER_NAME || 'エイトファミリア社内ポータル') + ' <' + env.GMAIL_USER + '>',
+      'To: <' + to + '>',
+      'Subject: ' + smtpEncodeMimeWord(subject),
+      'MIME-Version: 1.0',
+      'Content-Type: text/plain; charset="UTF-8"',
+      'Content-Transfer-Encoding: base64',
+      '',
+      textB64
+    ].join('\r\n');
+    await writer.write(encoder.encode(message + '\r\n.\r\n'));
+    var dataRes = await readResponse();
+    if (dataRes.code !== 250) {
+      throw new Error('DATA -> ' + dataRes.code + ' ' + dataRes.text.trim().slice(0, 300));
+    }
+    await cmd('QUIT').catch(function () {});
+    await writer.close().catch(function () {});
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: (e && e.message) ? e.message : String(e) };
+  } finally {
+    if (socket) {
+      try { await socket.close(); } catch (e2) { /* 既に閉じている場合などは無視 */ }
+    }
+  }
+}
+function smtpWrapBase64(b64) {
+  var lines = [];
+  for (var i = 0; i < b64.length; i += 76) lines.push(b64.slice(i, i + 76));
+  return lines.join('\r\n');
+}
+function smtpEncodeMimeWord(str) {
+  return '=?UTF-8?B?' + Buffer.from(str, 'utf-8').toString('base64') + '?=';
+}
+
+/* 承認依頼メール通知。env.GMAIL_USER／env.GMAIL_APP_PASSWORDが未設定の間も
+ * 申請自体は従来どおり問題なく動作させるため、sendGmailSmtpの失敗は
+ * ここで握りつぶして申請処理に影響させない。 */
 async function sendApprovalRequestEmails(env, recipientUserIds, requestInfo) {
-  if (!env.RESEND_API_KEY || !env.RESEND_FROM_EMAIL) return;
+  if (!env.GMAIL_USER || !env.GMAIL_APP_PASSWORD) return;
   var ids = (recipientUserIds || []).filter(Boolean);
   if (!ids.length) return;
   var placeholders = ids.map(function () { return '?'; }).join(', ');
@@ -1570,19 +1661,7 @@ async function sendApprovalRequestEmails(env, recipientUserIds, requestInfo) {
     '社内ポータルの「申請一覧」からご確認のうえ、承認・確認をお願いします。\n' +
     (requestInfo.portalUrl || '');
   await Promise.all(rows.map(function (u) {
-    return fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: {
-        'Authorization': 'Bearer ' + env.RESEND_API_KEY,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        from: env.RESEND_FROM_EMAIL,
-        to: u.notifyEmail,
-        subject: subject,
-        text: bodyText
-      })
-    }).catch(function (e) { /* 通知メールの送信失敗は申請処理自体に影響させない */ });
+    return sendGmailSmtp(env, { to: u.notifyEmail, subject: subject, text: bodyText }).catch(function (e) { /* 通知メールの送信失敗は申請処理自体に影響させない */ });
   }));
 }
 
@@ -1625,11 +1704,11 @@ async function sendPushToUsers(env, userIds, payload) {
   }));
 }
 
-/* 汎用のメール通知送信（Resend）。sendApprovalRequestEmailsと同じ仕組みだが、
+/* 汎用のメール通知送信。sendApprovalRequestEmailsと同じ仕組みだが、
  * 件名・本文を呼び出し側で自由に指定できるようにしたもの（ワークフロー決済済み・
  * タスク完了など、承認依頼以外のメール通知にも使う）。 */
 async function sendNotificationEmails(env, recipientUserIds, subject, bodyText, opts) {
-  if (!env.RESEND_API_KEY || !env.RESEND_FROM_EMAIL) return;
+  if (!env.GMAIL_USER || !env.GMAIL_APP_PASSWORD) return;
   var ids = (recipientUserIds || []).filter(Boolean);
   if (!ids.length) return;
   var placeholders = ids.map(function () { return '?'; }).join(', ');
@@ -1645,29 +1724,18 @@ async function sendNotificationEmails(env, recipientUserIds, subject, bodyText, 
   var rows = (result.results || []).filter(function (r) { return r.notifyEmail && ((opts && opts.force) || !r.emailNotifyOff); });
   if (!rows.length) return;
   await Promise.all(rows.map(function (u) {
-    return fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: {
-        'Authorization': 'Bearer ' + env.RESEND_API_KEY,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        from: env.RESEND_FROM_EMAIL,
-        to: u.notifyEmail,
-        subject: subject,
-        text: bodyText
-      })
-    }).catch(function (e) { /* 通知メールの送信失敗は本来の処理に影響させない */ });
+    return sendGmailSmtp(env, { to: u.notifyEmail, subject: subject, text: bodyText }).catch(function (e) { /* 通知メールの送信失敗は本来の処理に影響させない */ });
   }));
 }
 
 /* 2026-12-15 メール通知設定画面の「テストメールを送信」ボタン用。
- * sendNotificationEmails等と違い、こちらは「本番でResendの設定（APIキー・
- * 送信元ドメイン）が有効になっているか」を本人がその場で確認できるように、
- * 成功／失敗を黙って握りつぶさず、理由付きで呼び出し元へ返す。
- * APIキー自体の値は絶対に返さない（設定されているかどうかの真偽値のみ）。 */
+ * 2026-12-19 Resend→Gmail SMTP（sendGmailSmtp）方式へ変更。
+ * sendNotificationEmails等と違い、こちらは「本番でGmail送信の設定（送信元
+ * アドレス・アプリパスワード）が有効になっているか」を本人がその場で確認
+ * できるように、成功／失敗を黙って握りつぶさず、理由付きで呼び出し元へ返す。
+ * アプリパスワード自体の値は絶対に返さない（設定されているかどうかの真偽値のみ）。 */
 async function sendTestEmailToUser(env, userId) {
-  if (!env.RESEND_API_KEY || !env.RESEND_FROM_EMAIL) {
+  if (!env.GMAIL_USER || !env.GMAIL_APP_PASSWORD) {
     return { ok: false, reason: 'not_configured' };
   }
   var row;
@@ -1679,30 +1747,13 @@ async function sendTestEmailToUser(env, userId) {
   if (!row || !row.notifyEmail) {
     return { ok: false, reason: 'no_address' };
   }
-  var resendResp;
-  try {
-    resendResp = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: {
-        'Authorization': 'Bearer ' + env.RESEND_API_KEY,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        from: env.RESEND_FROM_EMAIL,
-        to: row.notifyEmail,
-        subject: '【社内ポータル】テストメール',
-        text: 'これは社内ポータルの「表示設定」から送信したテストメールです。\nこのメールが届いていれば、タスク・予定などの通知メールも正常に届きます。'
-      })
-    });
-  } catch (e) {
-    return { ok: false, reason: 'network_error' };
-  }
-  var respBodyText = '';
-  try { respBodyText = await resendResp.text(); } catch (e) { /* 読めなくても下の判定には影響しない */ }
-  if (!resendResp.ok) {
-    var detail = respBodyText;
-    try { detail = (JSON.parse(respBodyText) || {}).message || respBodyText; } catch (e2) { /* JSONで無ければそのまま使う */ }
-    return { ok: false, reason: 'resend_error', status: resendResp.status, detail: String(detail || '').slice(0, 300) };
+  var sendResult = await sendGmailSmtp(env, {
+    to: row.notifyEmail,
+    subject: '【社内ポータル】テストメール',
+    text: 'これは社内ポータルの「表示設定」から送信したテストメールです。\nこのメールが届いていれば、タスク・予定などの通知メールも正常に届きます。'
+  });
+  if (!sendResult.ok) {
+    return { ok: false, reason: 'smtp_error', detail: String(sendResult.error || '').slice(0, 300) };
   }
   return { ok: true, to: row.notifyEmail };
 }
