@@ -345,6 +345,8 @@
   .link-card:hover { box-shadow: 0 4px 14px var(--shadow); transform: translateY(-2px); border-color: var(--accent); }
   .link-icon { width: 30px; height: 30px; border-radius: 8px; background: var(--accent-soft); display: flex; align-items: center; justify-content: center; color: var(--accent); }
   .link-icon svg { width: 16px; height: 16px; }
+  .link-icon-img { background: #fff; border: 1px solid var(--border); overflow: hidden; }
+  .link-icon-img img { width: 28px; height: 28px; object-fit: contain; display: block; }
   .link-title { font-size: 12.5px; font-weight: 600; color: var(--text); }
   .remove-dot { position: absolute; top: 8px; right: 8px; width: 18px; height: 18px; border-radius: 50%; border: none; background: var(--surface-alt); color: var(--text-muted); display: none; align-items: center; justify-content: center; padding: 0; cursor: pointer; }
   .links-grid.is-editing .remove-dot { display: flex; }
@@ -353,6 +355,11 @@
   .link-badge { position: absolute; bottom: 8px; right: 10px; font-size: 9px; font-weight: 700; letter-spacing: 0.03em; color: var(--text-faint); background: var(--surface-alt); padding: 1px 6px; border-radius: 6px; }
   .add-tile { display: none; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 14px; min-height: 84px; background: none; border: 1px dashed var(--border); border-radius: 12px; color: var(--text-muted); font-family: inherit; cursor: pointer; }
   .links-grid.is-editing .add-tile { display: flex; }
+  .hide-dot { position: absolute; top: 8px; right: 8px; width: 22px; height: 22px; border-radius: 50%; border: 1px solid var(--border); background: var(--surface); color: var(--accent); display: none; align-items: center; justify-content: center; padding: 0; cursor: pointer; }
+  .links-grid.is-editing .hide-dot { display: flex; }
+  .link-card.is-hidden-link { opacity: .45; border-style: dashed; }
+  .link-card.is-hidden-link .hide-dot { color: var(--text-muted); }
+  .link-hidden-note { font-size: 10.5px; color: var(--text-muted); margin-top: -4px; }
 
   .wf-panel { border: 1px solid var(--border); border-radius: 16px; background: var(--surface); padding: 28px 32px; display: none; }
   .wf-panel.is-open { display: block; }
@@ -1291,7 +1298,7 @@
       <div class="block-head">
         <div>
           <h2>よく使うリンク</h2>
-          <span class="hint">全員共通のリンクは管理者のみ表示名を変更できます。「リンクを追加」で追加したものは自分だけに表示され、自分で編集・削除できます。</span>
+          <span class="hint">全員共通のリンクは管理者のみ表示名を変更できます。「リンクを追加」で追加したものは自分だけに表示され、自分で編集・削除できます。「編集」を押すと、右上の目のボタンで、使わないリンクを自分の画面だけで隠せます（もう一度押すと戻ります）。</span>
         </div>
         <button class="icon-btn" id="edit-links-btn" data-action="toggle-edit">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
@@ -6720,39 +6727,74 @@
    * 中身はファミライフのMac用ショートカット（Desktop/Mac用ショートカット）と同じ。
    * 足す・消す・名前を変える時はここを直す。 */
   var FAMILIFE_QUICK_LINKS = [
-    { title: 'AS-BOX', url: 'https://asbox.irrc.co.jp/' },
-    { title: 'FWD', url: 'https://portal.fwdlife.co.jp/fw/dfw/salesportal/D2010' },
-    { title: 'MCクラウド', url: 'https://expert.money-career.com/' },
-    { title: 'NN', url: 'https://nnlife-jp.my.site.com/nnlinkage/IRIS_Top' },
-    { title: 'RDX勤怠', url: 'https://kintai-chime.jp/attendance_management/daily_approval' },
-    { title: 'RDX経費', url: 'https://all.rdx.otegaru-keihi.jp/login' },
-    { title: 'SJ-NET', url: 'https://jnet.agsys.sjnk.co.jp/logon/' },
-    { title: 'はなさく', url: 'https://www.m.life8739.co.jp/AgencyPortal/AGKT0600' },
-    { title: 'アクサ', url: 'https://alj.agportal.axa.co.jp/' },
-    { title: 'オリックス', url: 'https://ag.orixlife.co.jp/aiautil/menu' },
-    { title: 'クラウドサイト', url: 'https://8familiar.sharepoint.com/sites/8familiarcloud/DocLib11/Forms/AllItems.aspx' },
-    { title: 'セコム損保', url: 'https://www.agent.secom-sonpo.co.jp/Z1/DKSServlet' },
-    { title: 'チャットワーク', url: 'https://www.chatwork.com/#!rid443052964' },
-    { title: 'チューリッヒ', url: 'https://service.zurichlife.co.jp/znavi/home/home.jsp?modal=true' },
-    { title: 'サイボウズ', url: 'https://8familiar.cybozu.com/o/' },
-    { title: 'マニュライフ', url: 'https://solace.manulife.co.jp/solaceweb/distribution-portal' },
-    { title: '弥生会計', url: 'https://myportal.yayoi-kk.co.jp/' },
-    { title: '損保協会', url: 'https://agt.sonpo-shikaku.jp/B1101/SN100120.do' },
-    { title: '日本生命', url: 'https://www.thymn2.nissay.co.jp/akmenu/salsa/auth/open/AgentStart.jsp' },
-    { title: '日本生命管理者用', url: 'https://www.thymn2tfa.nissay.co.jp/akmenu/salsa/auth/open/AgentStart.jsp' },
-    { title: '第一ネオ', url: 'https://neonet.neofirst.co.jp/' }
+    { title: 'AS-BOX', url: 'https://asbox.irrc.co.jp/', img: '/link-icons/asbox.png' },
+    { title: 'FWD', url: 'https://portal.fwdlife.co.jp/fw/dfw/salesportal/D2010', img: '/link-icons/fwd.png' },
+    { title: 'MCクラウド', url: 'https://expert.money-career.com/', img: '/link-icons/mc-cloud.png' },
+    { title: 'NN', url: 'https://nnlife-jp.my.site.com/nnlinkage/IRIS_Top', img: '/link-icons/nn.png' },
+    { title: 'RDX勤怠', url: 'https://kintai-chime.jp/attendance_management/daily_approval', img: '/link-icons/rdx-kintai.png' },
+    { title: 'RDX経費', url: 'https://all.rdx.otegaru-keihi.jp/login', img: '/link-icons/rdx-keihi.png' },
+    { title: 'SJ-NET', url: 'https://jnet.agsys.sjnk.co.jp/logon/', img: '/link-icons/sj-net.png' },
+    { title: 'はなさく', url: 'https://www.m.life8739.co.jp/AgencyPortal/AGKT0600', img: '/link-icons/hanasaku.png' },
+    { title: 'アクサ', url: 'https://alj.agportal.axa.co.jp/', img: '/link-icons/axa.png' },
+    { title: 'オリックス', url: 'https://ag.orixlife.co.jp/aiautil/menu', img: '/link-icons/orix.png' },
+    { title: 'クラウドサイト', url: 'https://8familiar.sharepoint.com/sites/8familiarcloud/DocLib11/Forms/AllItems.aspx', img: '/link-icons/cloud-site.png' },
+    { title: 'セコム損保', url: 'https://www.agent.secom-sonpo.co.jp/Z1/DKSServlet', img: '/link-icons/secom.png' },
+    { title: 'チャットワーク', url: 'https://www.chatwork.com/#!rid443052964', img: '/link-icons/chatwork.png' },
+    { title: 'チューリッヒ', url: 'https://service.zurichlife.co.jp/znavi/home/home.jsp?modal=true', img: '/link-icons/zurich.png' },
+    { title: 'サイボウズ', url: 'https://8familiar.cybozu.com/o/', img: '/link-icons/cybozu.png' },
+    { title: 'マニュライフ', url: 'https://solace.manulife.co.jp/solaceweb/distribution-portal', img: '/link-icons/manulife.png' },
+    { title: '弥生会計', url: 'https://myportal.yayoi-kk.co.jp/', img: '/link-icons/yayoi.png' },
+    { title: '損保協会', url: 'https://agt.sonpo-shikaku.jp/B1101/SN100120.do', img: '/link-icons/sonpo-kyokai.png' },
+    { title: '日本生命', url: 'https://www.thymn2.nissay.co.jp/akmenu/salsa/auth/open/AgentStart.jsp', img: '/link-icons/nissay.png' },
+    { title: '日本生命管理者用', url: 'https://www.thymn2tfa.nissay.co.jp/akmenu/salsa/auth/open/AgentStart.jsp', img: '/link-icons/nissay-admin.png' },
+    { title: '第一ネオ', url: 'https://neonet.neofirst.co.jp/', img: '/link-icons/neofirst.png' }
   ];
   function getFamilifeQuickLinks() {
     return (currentUser && String(currentUser.department || '') === 'ファミライフ') ? FAMILIFE_QUICK_LINKS : [];
+  }
+  /* 2026-12-15 本人が隠したリンク（users.hiddenQuickLinks）。リンクごとの印は
+   * 画面内の行き先（target）か URL で作る（管理者が表示名を変えても隠したまま）。 */
+  function quickLinkKey(l, linkTarget, hasUrl) {
+    if (hasUrl) return 'u:' + String(l.url).trim();
+    if (linkTarget) return 't:' + linkTarget;
+    return 'n:' + String(l.title || '');
+  }
+  function getHiddenQuickLinkKeys() {
+    if (!currentUser || !currentUser.hiddenQuickLinks) return [];
+    try {
+      var arr = JSON.parse(currentUser.hiddenQuickLinks);
+      return Array.isArray(arr) ? arr : [];
+    } catch (e) { return []; }
+  }
+  function toggleQuickLinkHidden(key) {
+    if (!currentUser || !key) return;
+    var keys = getHiddenQuickLinkKeys();
+    var i = keys.indexOf(key);
+    if (i === -1) keys.push(key); else keys.splice(i, 1);
+    var before = currentUser.hiddenQuickLinks;
+    currentUser.hiddenQuickLinks = JSON.stringify(keys);
+    renderLinksGrid();
+    fetch('/api/users/' + encodeURIComponent(currentUser._id), {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ hiddenQuickLinks: currentUser.hiddenQuickLinks })
+    }).then(function (r) {
+      if (!r.ok) throw new Error('save_failed');
+    }).catch(function () {
+      currentUser.hiddenQuickLinks = before;
+      renderLinksGrid();
+      alert('表示・非表示の保存に失敗しました。時間をおいて再度お試しください。');
+    });
   }
   function renderLinksGrid() {
     var grid = document.getElementById('links-grid');
     if (!grid) return;
     var editing = grid.classList.contains('is-editing');
+    var hiddenKeys = getHiddenQuickLinkKeys();
     var isAdmin = !!(currentUser && currentUser.role === '管理者');
     var combined = getSharedQuickLinks().map(function (l, idx) { return { link: l, shared: true, idx: idx }; })
       .concat(getFamilifeQuickLinks().map(function (l, idx) { return { link: l, familife: true, idx: idx }; }))
-      .concat(getPersonalQuickLinks().map(function (l, idx) { return { link: l, shared: false, idx: idx }; }));
+      .concat(getPersonalQuickLinks().map(function (l, idx) { return { link: l, shared: false, personal: true, idx: idx }; }));
     grid.innerHTML = '';
     combined.forEach(function (entry) {
       var l = entry.link;
@@ -6766,6 +6808,10 @@
       var hasUrl = !forcedTarget && !!(l.url && l.url.trim());
       var linkTarget = forcedTarget || l.target || null;
       var hasTarget = !hasUrl && !!linkTarget;
+      /* 共通・ファミライフのリンクは本人が隠せる。隠した物は「編集」中だけ薄く出す */
+      var hideKey = entry.personal ? null : quickLinkKey(l, linkTarget, hasUrl);
+      var isHidden = !!(hideKey && hiddenKeys.indexOf(hideKey) !== -1);
+      if (isHidden && !editing) return;
       /* 内部ナビゲーション（hasTarget）は <button> にしない：中に「削除」用の
          <button class="remove-dot"> がネストするため、button内buttonという
          不正なHTMLを避けて div + data-action で遷移させる。 */
@@ -6796,10 +6842,21 @@
           '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button>';
         controlsHtml += '<button class="remove-dot" type="button" data-action="remove-link" data-idx="' + entry.idx + '"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M5 5l14 14M19 5L5 19"/></svg></button>';
       }
+      if (hideKey) {
+        controlsHtml += '<button class="hide-dot" type="button" data-action="toggle-link-hidden" data-key="' + esc(hideKey) + '" title="' + (isHidden ? '表示する' : '隠す') + '" aria-label="' + esc((l.title || '') + (isHidden ? 'を表示する' : 'を隠す')) + '">' +
+          (isHidden
+            ? '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3l18 18"/><path d="M10.6 5.1A10 10 0 0 1 12 5c5 0 9 4.5 10 7a13 13 0 0 1-3.2 4.2M6.6 6.6C4.3 8 2.7 10.2 2 12c1 2.5 5 7 10 7a9.7 9.7 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>'
+            : '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12c1-2.5 5-7 10-7s9 4.5 10 7c-1 2.5-5 7-10 7S3 14.5 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>') +
+          '</button>';
+      }
+      if (isHidden) el.classList.add('is-hidden-link');
       el.innerHTML =
         controlsHtml +
-        '<div class="link-icon">' + (l.icon || GENERIC_LINK_ICON) + '</div>' +
+        (l.img
+          ? '<div class="link-icon link-icon-img"><img src="' + esc(l.img) + '" alt="" width="30" height="30" loading="lazy"></div>'
+          : '<div class="link-icon">' + (l.icon || GENERIC_LINK_ICON) + '</div>') +
         '<div class="link-title">' + esc(l.title || '（無題）') + '</div>' +
+        (isHidden ? '<div class="link-hidden-note">非表示中</div>' : '') +
         ((entry.shared || entry.familife) ? '' : '<span class="link-badge">個人</span>');
       grid.appendChild(el);
     });
@@ -6850,6 +6907,7 @@
     var editing = grid.classList.toggle('is-editing');
     label.textContent = editing ? '完了' : '編集';
     if (!editing) hideAddLinkForm();
+    renderLinksGrid(); // 隠したリンクは「編集」中だけ薄く出すので描き直す
   }
 
   function toggleWorkflowPanel() {
@@ -14802,6 +14860,7 @@
                                       ここで e.preventDefault() を呼ぶと、カード内のチェックボックスのチェック切替や
                                       time/date入力のクリック操作まで無効化されてしまうため、何もしない。 */ }
     else if (action === 'toggle-edit') { toggleLinksEdit(); }
+    else if (action === 'toggle-link-hidden') { e.preventDefault(); e.stopPropagation(); toggleQuickLinkHidden(el.dataset.key); }
     else if (action === 'remove-link') { e.preventDefault(); removeQuickLink(parseInt(el.dataset.idx, 10)); }
     else if (action === 'edit-shared-link') { e.preventDefault(); renameSharedQuickLink(parseInt(el.dataset.idx, 10)); }
     else if (action === 'edit-personal-link') { e.preventDefault(); editPersonalQuickLink(parseInt(el.dataset.idx, 10)); }

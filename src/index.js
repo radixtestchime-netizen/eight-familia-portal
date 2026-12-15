@@ -32,7 +32,7 @@ function isRememberedPrivateGid(creatorId, gid) {
   return !!gid && !!creatorId && PRIVATE_GID_FALLBACK.has(creatorId + '|' + gid);
 }
 
-const USER_EDITABLE_FIELDS = ['department', 'role', 'quickLinks', 'title', 'workflowLastSeenAt', 'themeAccent', 'themeBg', 'calendarColor', 'calendarWatchIds', 'calendarViewMode', 'notifyEmail', 'emailNotifyOff'];
+const USER_EDITABLE_FIELDS = ['department', 'role', 'quickLinks', 'title', 'workflowLastSeenAt', 'themeAccent', 'themeBg', 'calendarColor', 'calendarWatchIds', 'calendarViewMode', 'notifyEmail', 'emailNotifyOff', 'hiddenQuickLinks'];
 
 const PROGRESS_FIELDS = [
   'propertyId', 'progressStatus', 'settlementDate', 'purchaseNo', 'roomNumber', 'companion', 'site', 'notes',
@@ -1739,6 +1739,19 @@ async function ensureEmailNotifyColumn(env) {
   }
   emailNotifyColumnReady = true;
 }
+/* 2026-12-15 よく使うリンクのうち、本人が隠したリンクの印（JSON文字列の配列）。
+ * 全員共通・ファミライフのリンクを、本人の画面だけで出す／隠すを選べるようにする。 */
+var hiddenLinksColumnReady = false;
+async function ensureHiddenLinksColumn(env) {
+  if (hiddenLinksColumnReady) return;
+  try {
+    await env.DB.prepare('SELECT hiddenQuickLinks FROM users LIMIT 1').first();
+  } catch (e) {
+    try { await env.DB.prepare('ALTER TABLE users ADD COLUMN hiddenQuickLinks TEXT').run(); } catch (e2) { /* 同時に別の処理が足した等 */ }
+    try { await env.DB.prepare('SELECT hiddenQuickLinks FROM users LIMIT 1').first(); } catch (e3) { return; }
+  }
+  hiddenLinksColumnReady = true;
+}
 async function ensureStepLogColumn(env) {
   if (stepLogColumnReady) return;
   try {
@@ -2263,8 +2276,9 @@ async function handleApi(pathname, request, env, authedUserId) {
   if (resource === 'me') {
     if (request.method === 'GET' && !id) {
       await ensureEmailNotifyColumn(env);
+      await ensureHiddenLinksColumn(env);
       var meRow = await env.DB.prepare(
-        'SELECT id, name, email, notifyEmail, emailNotifyOff, department, role, title, kana, quickLinks, workflowLastSeenAt, themeAccent, themeBg, calendarColor, calendarWatchIds, calendarViewMode FROM users WHERE id = ?'
+        'SELECT id, name, email, notifyEmail, emailNotifyOff, hiddenQuickLinks, department, role, title, kana, quickLinks, workflowLastSeenAt, themeAccent, themeBg, calendarColor, calendarWatchIds, calendarViewMode FROM users WHERE id = ?'
       ).bind(authedUserId).first();
       if (!meRow) return json({ error: 'not_found' }, 404);
       return json(meRow);
@@ -2567,6 +2581,14 @@ async function handleApi(pathname, request, env, authedUserId) {
       if (field === 'emailNotifyOff') {
         await ensureEmailNotifyColumn(env);
         userData[field] = userData[field] ? 1 : 0;
+      }
+      if (field === 'hiddenQuickLinks') {
+        await ensureHiddenLinksColumn(env);
+        var hiddenArr = [];
+        try { hiddenArr = JSON.parse(String(userData[field] || '[]')); } catch (e) { hiddenArr = []; }
+        if (!Array.isArray(hiddenArr)) hiddenArr = [];
+        hiddenArr = hiddenArr.filter(function (k) { return typeof k === 'string' && k.length <= 600; }).slice(0, 200);
+        userData[field] = JSON.stringify(hiddenArr);
       }
       await env.DB.prepare('UPDATE users SET ' + field + ' = ? WHERE id = ?')
         .bind(userData[field], id).run();
