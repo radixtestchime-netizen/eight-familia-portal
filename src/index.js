@@ -1752,45 +1752,6 @@ async function ensureHiddenLinksColumn(env) {
   }
   hiddenLinksColumnReady = true;
 }
-/* 2026-12-15 一時：お知らせメールの送り先が空の2人に、先方の一覧（お知らせメールアドレス.pdf）の
- * アドレスを1回だけ入れる。入ったのを確かめたら、この処理ごと外す。 */
-var oneShotNotifyEmailDone = false;
-async function oneShotNotifyEmail20261215(env) {
-  if (oneShotNotifyEmailDone) return;
-  oneShotNotifyEmailDone = true;
-  var rows = [
-    ['2a9e99928b0e19d3b95d1cf78e330b03', 'saito.a@fami-life.com'],
-    ['3ee93a7e0446675bf400fbb1621a872f', 'ashida@8familiar.com']
-  ];
-  var changed = 0;
-  for (var i = 0; i < rows.length; i++) {
-    try {
-      var res = await env.DB.prepare("UPDATE users SET notifyEmail = ? WHERE id = ? AND (notifyEmail IS NULL OR notifyEmail = '')")
-        .bind(rows[i][1], rows[i][0]).run();
-      changed += (res && res.meta && res.meta.changes) || 0;
-    } catch (e) { oneShotNotifyEmailDone = false; }
-  }
-  /* 入れた時の1回だけ、お知らせメールと同じ仕組み（Resend）で、こちらの試し用アカウント
-   * （辻口）の登録メールに試しのメールを1通送る（宛先はコードに書かず名簿から引く）。 */
-  if (changed > 0 && env.RESEND_API_KEY && env.RESEND_FROM_EMAIL) {
-    try {
-      var me = await env.DB.prepare('SELECT email FROM users WHERE id = ?').bind('b757882226ae3ecee31f5f96ecf8948d').first();
-      if (me && me.email) {
-        var r = await fetch('https://api.resend.com/emails', {
-          method: 'POST',
-          headers: { 'Authorization': 'Bearer ' + env.RESEND_API_KEY, 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            from: env.RESEND_FROM_EMAIL,
-            to: me.email,
-            subject: '【テスト】エイトファミリア社内ポータル お知らせメールの送信テスト',
-            text: 'これはポータルのお知らせメールの送信テストです（2026-12-15）。\n送り先を登録した件数：' + changed + '\n返信は不要です。'
-          })
-        });
-        console.log('test mail', r.status);
-      }
-    } catch (e) { console.log('test mail failed'); }
-  }
-}
 async function ensureStepLogColumn(env) {
   if (stepLogColumnReady) return;
   try {
@@ -2313,10 +2274,29 @@ async function handleApi(pathname, request, env, authedUserId) {
   var id = parts[2] ? decodeURIComponent(parts[2]) : null;
 
   if (resource === 'me') {
+    /* 2026-12-15 一時：お知らせメールの送信テスト。辻口（試し用アカウント）本人だけが押せ、
+     * 送り先も本人の登録メールだけ。Resend の返事をそのまま返す。確かめたら外す。 */
+    if (request.method === 'POST' && id === 'mail-test' && authedUserId === 'b757882226ae3ecee31f5f96ecf8948d') {
+      if (!env.RESEND_API_KEY || !env.RESEND_FROM_EMAIL) return json({ error: 'no_resend_config', key: !!env.RESEND_API_KEY, from: !!env.RESEND_FROM_EMAIL });
+      var mtRow = await env.DB.prepare('SELECT email FROM users WHERE id = ?').bind(authedUserId).first();
+      if (!mtRow || !mtRow.email) return json({ error: 'no_email' });
+      var mtRes = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: { 'Authorization': 'Bearer ' + env.RESEND_API_KEY, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          from: env.RESEND_FROM_EMAIL,
+          to: mtRow.email,
+          subject: '【テスト】エイトファミリア社内ポータル お知らせメールの送信テスト',
+          text: 'これはポータルのお知らせメールの送信テストです（2026-12-15）。返信は不要です。'
+        })
+      });
+      var mtText = await mtRes.text();
+      var fromDomain = String(env.RESEND_FROM_EMAIL).split('@').pop().replace(/[>\s]/g, '');
+      return json({ status: mtRes.status, resend: mtText.slice(0, 500), fromDomain: fromDomain });
+    }
     if (request.method === 'GET' && !id) {
       await ensureEmailNotifyColumn(env);
       await ensureHiddenLinksColumn(env);
-      await oneShotNotifyEmail20261215(env);
       var meRow = await env.DB.prepare(
         'SELECT id, name, email, notifyEmail, emailNotifyOff, hiddenQuickLinks, department, role, title, kana, quickLinks, workflowLastSeenAt, themeAccent, themeBg, calendarColor, calendarWatchIds, calendarViewMode FROM users WHERE id = ?'
       ).bind(authedUserId).first();
