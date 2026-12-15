@@ -1678,7 +1678,8 @@ var NOTIFICATION_TYPES_MAILED_HERE = {
   poll_created: true,
   poll_cands_changed: true,
   poll_fixed: true,
-  poll_due_soon: true
+  poll_due_soon: true,
+  event_added: true
 };
 var PORTAL_ORIGIN = 'https://eight-familia-portal.radixtestchime.workers.dev';
 
@@ -4321,6 +4322,31 @@ async function handleApi(pathname, request, env, authedUserId) {
           await env.DB.batch(peGoogleUpdateStmts);
         }
       }
+
+      /* 2026-12-17 予定が追加された参加者（自分以外）へ、タスク依頼・ワークフロー
+       * 承認依頼などと同じ方法（プッシュ通知＋お知らせ記録、お知らせ記録からは
+       * NOTIFICATION_TYPES_MAILED_HERE経由で自動的にメールも送られる）で知らせる。
+       * 非公開の予定でも、参加者として選ばれている本人には知らせる
+       * （非公開はGoogleカレンダー同期や他の同僚への表示だけを制限するものなので）。 */
+      var peNotifyIds = peUniqueIds.filter(function (pid) { return pid !== authedUserId; });
+      if (peNotifyIds.length) {
+        var peNotifyDateLabel = peRows.length > 1 ? (peRows[0].eventDate + '　ほか全' + peRows.length + '件') : peRows[0].eventDate;
+        try {
+          await sendPushToUsers(env, peNotifyIds, {
+            title: '予定が追加されました',
+            body: (peNamesById[authedUserId] || '担当者') + 'さんから予定「' + (peCreateData.title || '') + '」（' + peNotifyDateLabel + '）が追加されました。',
+            url: '/'
+          });
+        } catch (e) { /* プッシュ通知の失敗は予定作成に影響させない */ }
+        try {
+          await createNotifications(
+            env, peNotifyIds, 'event_added',
+            '予定に追加されました',
+            (peNamesById[authedUserId] || '担当者') + 'さんの予定「' + (peCreateData.title || '') + '」（' + peNotifyDateLabel + '）',
+            '/'
+          );
+        } catch (e) { /* お知らせ記録の失敗は予定作成に影響させない */ }
+      }
       return json({
         id: peCreatedIds[0], ids: peCreatedIds, count: peCreatedIds.length, seriesId: peSeriesId,
         googleSynced: !peAnyUnsynced
@@ -4370,6 +4396,31 @@ async function handleApi(pathname, request, env, authedUserId) {
         return json({ error: 'facility_conflict', conflicts: peRaceConflicts }, 409);
       }
       var updatedRow = parsePortalEventRow(await env.DB.prepare('SELECT * FROM portal_events WHERE id = ?').bind(id).first());
+      /* 2026-12-17 編集によって新しく参加者に加わった人（自分以外）だけへ、
+       * タスクの担当者追加と同じ考え方で知らせる（既存の参加者へ編集のたびに
+       * 再通知しないよう、更新前の参加者リストと比較する）。 */
+      var peOldParticipantIds = parsePortalEventRow({ participantsJson: peExisting.participantsJson }).participants.map(function (p) { return p.id; });
+      var peNewlyAddedIds = updatedRow.participants.map(function (p) { return p.id; }).filter(function (pid) {
+        return pid !== authedUserId && peOldParticipantIds.indexOf(pid) === -1;
+      });
+      if (peNewlyAddedIds.length) {
+        var peEditorNamesById = await lookupUserNames(env, [authedUserId]);
+        try {
+          await sendPushToUsers(env, peNewlyAddedIds, {
+            title: '予定が追加されました',
+            body: (peEditorNamesById[authedUserId] || '担当者') + 'さんから予定「' + (updatedRow.title || '') + '」（' + (updatedRow.eventDate || '') + '）に追加されました。',
+            url: '/'
+          });
+        } catch (e) { /* プッシュ通知の失敗は更新処理に影響させない */ }
+        try {
+          await createNotifications(
+            env, peNewlyAddedIds, 'event_added',
+            '予定に追加されました',
+            (peEditorNamesById[authedUserId] || '担当者') + 'さんの予定「' + (updatedRow.title || '') + '」（' + (updatedRow.eventDate || '') + '）',
+            '/'
+          );
+        } catch (e) { /* お知らせ記録の失敗は更新処理に影響させない */ }
+      }
       /* 公開に戻した予定は、同僚の表示で伏せるための控えからも外す */
       if (!updatedRow.isPrivate) forgetPrivateGid(peCreatorId, updatedRow.googleEventId);
       /* もとから非公開で、Googleの予定とつながっている予定（＝本人がGoogle側で非公開にした予定）：
