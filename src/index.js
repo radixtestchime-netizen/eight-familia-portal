@@ -2274,31 +2274,6 @@ async function handleApi(pathname, request, env, authedUserId) {
   var id = parts[2] ? decodeURIComponent(parts[2]) : null;
 
   if (resource === 'me') {
-    /* 2026-12-15 一時：お知らせメールの送信テスト。辻口（試し用アカウント）本人だけが押せ、
-     * 送り先も本人の登録メールだけ。Resend の返事をそのまま返す。確かめたら外す。 */
-    if (request.method === 'POST' && id === 'mail-test' && authedUserId === 'b757882226ae3ecee31f5f96ecf8948d') {
-      if (!env.RESEND_API_KEY || !env.RESEND_FROM_EMAIL) return json({ error: 'no_resend_config', key: !!env.RESEND_API_KEY, from: !!env.RESEND_FROM_EMAIL });
-      var mtRow = await env.DB.prepare('SELECT email FROM users WHERE id = ?').bind(authedUserId).first();
-      if (!mtRow || !mtRow.email) return json({ error: 'no_email' });
-      var mtRes = await fetch('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: { 'Authorization': 'Bearer ' + env.RESEND_API_KEY, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          from: env.RESEND_FROM_EMAIL,
-          to: mtRow.email,
-          subject: '【テスト】エイトファミリア社内ポータル お知らせメールの送信テスト',
-          text: 'これはポータルのお知らせメールの送信テストです（2026-12-15）。返信は不要です。'
-        })
-      });
-      var mtText = await mtRes.text();
-      /* 差出人の欄の形だけを返す（値そのものは返さない） */
-      var fromVal = String(env.RESEND_FROM_EMAIL);
-      var dRes = await fetch('https://api.resend.com/domains', { headers: { 'Authorization': 'Bearer ' + env.RESEND_API_KEY } });
-      var dText = await dRes.text();
-      var domains = [];
-      try { domains = (JSON.parse(dText).data || []).map(function (d) { return { name: d.name, status: d.status, region: d.region }; }); } catch (e) { domains = [dText.slice(0, 200)]; }
-      return json({ status: mtRes.status, resend: mtText.slice(0, 300), fromHasAt: fromVal.indexOf('@') !== -1, fromLength: fromVal.length, fromSameAsKey: fromVal === env.RESEND_API_KEY, domainsStatus: dRes.status, domains: domains });
-    }
     if (request.method === 'GET' && !id) {
       await ensureEmailNotifyColumn(env);
       await ensureHiddenLinksColumn(env);
