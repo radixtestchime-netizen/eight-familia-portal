@@ -2987,13 +2987,21 @@
           <span style="display:block; font-size:11px; color:var(--text-faint); margin-top:6px;">選択すると、下の「顧客名」欄にお客様の氏名が反映されます。</span>
         </div>
 
-        <div class="props-form-grid">
-          <div class="field"><label for="p2f-status">ステータス</label>
-            <select id="p2f-status" class="admin-select">
-              <option>販売開始前</option><option>販売中</option><option>登記中</option><option>申込あり</option><option>契約済</option><option>金消済</option><option>販売済</option><option>仕入契約解除</option>
-            </select>
+        <!-- 2026-12-15 「基本情報」セクション：ステータス・物件名をこの枠内にまとめる
+             （以前はどちらも枠無しでトップに単独表示していた）。他のセクション
+             （種別・アクセス等）とは異なりデータ項目が固定の2つだけなので、
+             PROPERTY2_FIELD_GROUPSの汎用描画は使わず、既存のid（p2f-status／
+             p2f-propertyName）を保ったまま静的HTMLとして section-block に収める。 -->
+        <div class="section-block">
+          <div class="section-block-head is-neutral">基本情報</div>
+          <div class="section-block-body">
+            <div class="field"><label for="p2f-status">ステータス</label>
+              <select id="p2f-status" class="admin-select">
+                <option>販売開始前</option><option>販売中</option><option>登記中</option><option>申込あり</option><option>契約済</option><option>金消済</option><option>販売済</option><option>仕入契約解除</option>
+              </select>
+            </div>
+            <div class="field"><label for="p2f-propertyName">物件名　<span style="color:var(--sun); font-weight:700;">必須</span></label><input id="p2f-propertyName" type="text" placeholder="例：〇〇マンション101号室"></div>
           </div>
-          <div class="field"><label for="p2f-propertyName">物件名　<span style="color:var(--sun); font-weight:700;">必須</span></label><input id="p2f-propertyName" type="text" placeholder="例：〇〇マンション101号室"></div>
         </div>
 
         <div id="p2-f-groups"></div>
@@ -10956,10 +10964,21 @@
   var pendingP2AeonMyosokuFile = null;
 
   var PROPERTY2_FIELD_GROUPS = [
-    { key: 'basic', label: '基本情報', cls: 'is-neutral', fields: [
-      { k: 'category', l: '種別', ph: '例：マンション／戸建て' },
+    /* 2026-12-15 旧「基本情報」（種別・郵便番号・住所）を「建物情報」に改称し、
+     * 元々下にあった建物情報（築年月～専有面積合計）をこの中に統合した。
+     * 種別は自由入力だったのをプルダウン（中古区分／新築区分／リノベ・実需）に変更。
+     * アクセスは統合はせず、この「建物情報」の直後に続く独立セクションのまま
+     * 残す（表示順だけをここに合わせて移動）。 */
+    { key: 'basic', label: '建物情報', cls: 'is-neutral', fields: [
+      { k: 'category', l: '種別', opts: ['中古区分', '新築区分', 'リノベ・実需'] },
       { k: 'postalCode', l: '郵便番号' },
-      { k: 'address', l: '住所' }
+      { k: 'address', l: '住所' },
+      { k: 'builtDate', l: '築年月' }, { k: 'buildingManager', l: '管理会社' }, { k: 'structure', l: '構造' },
+      { k: 'totalUnits', l: '総戸数' }, { k: 'buildingArea', l: '建物面積' }, { k: 'totalExclusiveArea', l: '専有面積合計' }
+    ]},
+    { key: 'access', label: 'アクセス', cls: 'is-neutral', fields: [
+      { k: 'railway1', l: '沿線１' }, { k: 'station1', l: '駅１' }, { k: 'walk1', l: '徒歩１（分）' },
+      { k: 'railway2', l: '沿線２' }, { k: 'station2', l: '駅２' }, { k: 'walk2', l: '徒歩２（分）' }
     ]},
     { key: 'saleInfo', label: '販売中一覧・表示項目', cls: 'is-bank', fields: [
       { k: 'endSettlementDate', l: 'エンド決済予定日', type: 'date' },
@@ -10971,14 +10990,6 @@
       { k: 'registrationStatus', l: '登記状況' },
       { k: 'sbjStatus', l: 'SBJ価格' },
       { k: 'aeonStatus', l: 'イオン価格' }
-    ]},
-    { key: 'access', label: 'アクセス', cls: 'is-neutral', fields: [
-      { k: 'railway1', l: '沿線１' }, { k: 'station1', l: '駅１' }, { k: 'walk1', l: '徒歩１（分）' },
-      { k: 'railway2', l: '沿線２' }, { k: 'station2', l: '駅２' }, { k: 'walk2', l: '徒歩２（分）' }
-    ]},
-    { key: 'building', label: '建物情報', cls: 'is-neutral', fields: [
-      { k: 'builtDate', l: '築年月' }, { k: 'buildingManager', l: '管理会社' }, { k: 'structure', l: '構造' },
-      { k: 'totalUnits', l: '総戸数' }, { k: 'buildingArea', l: '建物面積' }, { k: 'totalExclusiveArea', l: '専有面積合計' }
     ]},
     { key: 'room', label: '住戸情報', cls: 'is-neutral', fields: [
       { k: 'roomNumber', l: '号室' }, { k: 'layout', l: '間取り' }, { k: 'direction', l: '方角' },
