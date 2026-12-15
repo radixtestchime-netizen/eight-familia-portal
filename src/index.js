@@ -2291,8 +2291,13 @@ async function handleApi(pathname, request, env, authedUserId) {
         })
       });
       var mtText = await mtRes.text();
-      var fromDomain = String(env.RESEND_FROM_EMAIL).split('@').pop().replace(/[>\s]/g, '');
-      return json({ status: mtRes.status, resend: mtText.slice(0, 500), fromDomain: fromDomain });
+      /* 差出人の欄の形だけを返す（値そのものは返さない） */
+      var fromVal = String(env.RESEND_FROM_EMAIL);
+      var dRes = await fetch('https://api.resend.com/domains', { headers: { 'Authorization': 'Bearer ' + env.RESEND_API_KEY } });
+      var dText = await dRes.text();
+      var domains = [];
+      try { domains = (JSON.parse(dText).data || []).map(function (d) { return { name: d.name, status: d.status, region: d.region }; }); } catch (e) { domains = [dText.slice(0, 200)]; }
+      return json({ status: mtRes.status, resend: mtText.slice(0, 300), fromHasAt: fromVal.indexOf('@') !== -1, fromLength: fromVal.length, fromSameAsKey: fromVal === env.RESEND_API_KEY, domainsStatus: dRes.status, domains: domains });
     }
     if (request.method === 'GET' && !id) {
       await ensureEmailNotifyColumn(env);
