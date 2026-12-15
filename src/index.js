@@ -94,7 +94,7 @@ const PROPERTY2_FIELDS = [
   'purchasePrice', 'purchaseDeposit', 'purchaseInterim', 'purchaseBalance', 'purchaseBrokerFee', 'purchaseOutsourcingFee', 'purchaseTotalPrice',
   'occupiedOrVacant', 'rent', 'managementFeeRental', 'depositGuarantee', 'otherRentalRelated',
   'priorContractExists', 'docDeadline', 'missingDocs', 'purchaseContractDate', 'purchaseSite', 'purchaseSettlementDate',
-  'registrationType', 'scrivenerPurchase1', 'scrivenerPurchase2', 'cancellationDate',
+  'registrationType', 'registrationFlow', 'scrivenerPurchase1', 'scrivenerPurchase2', 'cancellationDate', 'thirdPartySale',
   'borrowingBank', 'borrowingAmount', 'borrowingDeadline', 'borrowingInterestRate', 'scrivenerBorrowing', 'borrowingCancellationDate',
   /* 販売中物件一覧のトップ画面表示項目、および物件登録画面からのマイソク登録用（後日追加） */
   'endSettlementDate', 'bank', 'customerName', 'assignee', 'salesActivity', 'management', 'registrationStatus',

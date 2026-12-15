@@ -11059,7 +11059,7 @@
         } else if (f.type === 'date') {
           field.innerHTML = '<label>' + esc(f.l) + '</label><input type="date" min="1900-01-01" max="2100-12-31" data-' + attr + '-field="' + f.k + '">';
         } else {
-          field.innerHTML = '<label>' + esc(f.l) + '</label><input type="text" data-' + attr + '-field="' + f.k + '"' + (f.ph ? ' placeholder="' + esc(f.ph) + '"' : '') + '>';
+          field.innerHTML = '<label>' + esc(f.l) + '</label><input type="text" data-' + attr + '-field="' + f.k + '"' + (f.ph ? ' placeholder="' + esc(f.ph) + '"' : '') + (f.maxlen ? ' maxlength="' + f.maxlen + '"' : '') + '>';
         }
       } else {
         field.innerHTML = '<label>' + esc(f.l) + '</label><div class="pd-value" data-' + attr + '-field="' + f.k + '"' + (f.type === 'date' ? ' data-pdate="1"' : '') + '>-</div>';
@@ -11192,9 +11192,12 @@
       { k: 'purchaseOutsourcingFee', l: '業務委託費' }, { k: 'purchaseTotalPrice', l: '仕入合計金額' },
       { g: '契約・書類' },
       { k: 'purchaseContractDate', l: '仕入契約日' }, { k: 'purchaseSite', l: '仕入サイト', type: 'date' }, { k: 'purchaseSettlementDate', l: '仕入決済日' },
-      { k: 'registrationType', l: '登記種別' }, { k: 'scrivenerPurchase1', l: '司法書士（仕入①）' },
+      { k: 'registrationType', l: '登記種別' }, { k: 'registrationFlow', l: '登記の流れ', maxlen: 100 },
+      { k: 'scrivenerPurchase1', l: '司法書士（仕入①）' },
       { k: 'scrivenerPurchase2', l: '司法書士（仕入②）' }, { k: 'cancellationDate', l: '抹消期日' },
-      { k: 'priorContractExists', l: '先行契約', opts: ['あり', 'なし'] }, { k: 'missingDocs', l: '不足書類' }, { k: 'docDeadline', l: '書類期日' }
+      { k: 'priorContractExists', l: '先行契約', opts: ['あり', 'なし'] },
+      { k: 'thirdPartySale', l: '他人物売買', opts: ['該当', '非該当'] },
+      { k: 'missingDocs', l: '不足書類' }, { k: 'docDeadline', l: '停止条件期日' }
     ]},
     { key: 'borrowing', label: '借入', cls: 'is-neutral', fields: [
       { k: 'borrowingBank', l: '借入銀行' }, { k: 'borrowingAmount', l: '借入金額' }, { k: 'borrowingDeadline', l: '借入期日' },
