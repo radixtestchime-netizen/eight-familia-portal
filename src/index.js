@@ -33,7 +33,7 @@ function isRememberedPrivateGid(creatorId, gid) {
   return !!gid && !!creatorId && PRIVATE_GID_FALLBACK.has(creatorId + '|' + gid);
 }
 
-const USER_EDITABLE_FIELDS = ['department', 'role', 'quickLinks', 'title', 'workflowLastSeenAt', 'themeAccent', 'themeBg', 'calendarColor', 'calendarWatchIds', 'calendarViewMode', 'notifyEmail', 'emailNotifyOff', 'hiddenQuickLinks', 'notifyPrefs'];
+const USER_EDITABLE_FIELDS = ['department', 'role', 'quickLinks', 'title', 'workflowLastSeenAt', 'themeAccent', 'themeBg', 'calendarColor', 'calendarWatchIds', 'calendarViewMode', 'notifyEmail', 'emailNotifyOff', 'hiddenQuickLinks', 'notifyPrefs', 'phone'];
 
 const PROGRESS_FIELDS = [
   'propertyId', 'progressStatus', 'settlementDate', 'purchaseNo', 'roomNumber', 'companion', 'site', 'notes',
@@ -961,6 +961,81 @@ function parsePortalEventRow(r) {
   try { facIds = JSON.parse(r.facilityIdsJson || '[]'); } catch (e) { facIds = []; }
   out.facilityIds = Array.isArray(facIds) ? facIds.filter(function (f) { return typeof f === 'string' && f; }) : [];
   delete out.facilityIdsJson;
+  return out;
+}
+
+/* ---- 掲示板とユーザー名簿（2026-12-16 サイボウズから取り込み） ----
+ * 本番のD1へこちらから表や列を足せないため、初めて使う時にWorker自身が足す
+ * （facilities と同じ考え方。既にあれば何もしない）。 */
+var bulletinSchemaReady = false;
+async function ensureBulletinSchema(env) {
+  if (bulletinSchemaReady) return;
+  try {
+    await env.DB.prepare('CREATE TABLE IF NOT EXISTS bulletins (id TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT, category TEXT, authorId TEXT, authorName TEXT, filesJson TEXT, createdAt TEXT, updatedAt TEXT, source TEXT)').run();
+  } catch (e) { /* 同時に別の処理が作った等 */ }
+  try { await env.DB.prepare('SELECT id FROM bulletins LIMIT 1').first(); } catch (e) { return; }
+  bulletinSchemaReady = true;
+}
+var phoneColumnReady = false;
+async function ensurePhoneColumn(env) {
+  if (phoneColumnReady) return;
+  try {
+    await env.DB.prepare('SELECT phone FROM users LIMIT 1').first();
+  } catch (e) {
+    try { await env.DB.prepare('ALTER TABLE users ADD COLUMN phone TEXT').run(); } catch (e2) { /* 同時に別の処理が足した等 */ }
+    try { await env.DB.prepare('SELECT phone FROM users LIMIT 1').first(); } catch (e3) { return; }
+  }
+  phoneColumnReady = true;
+}
+/* サイボウズの掲示板と同じカテゴリ */
+var BULLETIN_CATEGORIES = ['全体', '全社', '役員', '営業部', '業務部', '流通課', '人事総務課', '契約管理課', '営業推進課', '賃貸管理課', '財務部', '財務課', '経理課', '情報管理部', '保険事業部', 'ファミライフ'];
+var BULLETIN_FILE_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/* 掲示に付ける添付を確かめる（Codex指摘：他人の添付IDを自分の掲示に付けて開けてしまう穴）。
+ * 認めるのは「自分が上げた物」と「この掲示に元から付いている物」だけ。名前・大きさはR2の記録から取る。 */
+async function verifyBulletinFiles(env, raw, authedUserId, keepIds) {
+  if (!Array.isArray(raw)) return { files: [] };
+  if (raw.length > 20) return { error: 'too_many_files' };
+  var out = [];
+  for (var i = 0; i < raw.length; i++) {
+    var f = raw[i];
+    if (!f || typeof f.id !== 'string' || !BULLETIN_FILE_ID_RE.test(f.id)) return { error: 'invalid_file' };
+    if (out.some(function (o) { return o.id === f.id; })) continue;
+    var head = await env.MYOSOKU_BUCKET.head('bulletin/' + f.id);
+    if (!head) return { error: 'invalid_file' };
+    var by = head.customMetadata && head.customMetadata.uploadedBy;
+    if (by !== authedUserId && keepIds.indexOf(f.id) === -1) return { error: 'invalid_file' };
+    out.push({
+      id: f.id,
+      name: String((head.customMetadata && head.customMetadata.fileName) || 'ファイル').slice(0, 200),
+      size: head.size || 0,
+      contentType: String((head.httpMetadata && head.httpMetadata.contentType) || '').slice(0, 120)
+    });
+  }
+  return { files: out };
+}
+/* その添付を使っている掲示があるか。LIKE は候補を絞るだけで、最後は添付の id の完全一致で確かめる
+ * （Codex指摘：ファイル名に他人の添付IDを入れると部分一致で通ってしまう）。 */
+async function bulletinFileInUse(env, fileId) {
+  var rows = await env.DB.prepare('SELECT filesJson FROM bulletins WHERE filesJson LIKE ?').bind('%' + fileId + '%').all();
+  return (rows.results || []).some(function (r) { return bulletinFileIds(r.filesJson).indexOf(fileId) !== -1; });
+}
+/* 掲示から外れた添付の実体を消す（ほかの掲示がまだ使っていれば残す） */
+async function removeUnusedBulletinFiles(env, ids) {
+  for (var i = 0; i < ids.length; i++) {
+    try {
+      if (!(await bulletinFileInUse(env, ids[i]))) await env.MYOSOKU_BUCKET.delete('bulletin/' + ids[i]);
+    } catch (e) { /* 消せなくても掲示の操作は止めない */ }
+  }
+}
+function bulletinFileIds(filesJson) {
+  try { var a = JSON.parse(filesJson || '[]'); return Array.isArray(a) ? a.map(function (f) { return f && f.id; }).filter(Boolean) : []; } catch (e) { return []; }
+}
+function parseBulletinRow(r) {
+  var files;
+  try { files = JSON.parse(r.filesJson || '[]'); } catch (e) { files = []; }
+  var out = Object.assign({}, r);
+  out.files = Array.isArray(files) ? files : [];
+  delete out.filesJson;
   return out;
 }
 
@@ -2677,8 +2752,9 @@ async function handleApi(pathname, request, env, authedUserId) {
        * 管理者メニューに「設定済み／未設定」を表示できるよう、有無（真偽値）だけを
        * hasPassword として付け加える。 */
       await ensureEmailNotifyColumn(env);
+      await ensurePhoneColumn(env);
       var usersResult = await env.DB.prepare(
-        'SELECT id, name, email, notifyEmail, emailNotifyOff, department, role, title, kana, quickLinks, googleConnectedAt, calendarColor, passwordHash FROM users'
+        'SELECT id, name, email, notifyEmail, emailNotifyOff, department, role, title, kana, phone, quickLinks, googleConnectedAt, calendarColor, passwordHash FROM users'
       ).all();
       var usersOut = (usersResult.results || []).map(function (u) {
         var hasPassword = !!u.passwordHash;
@@ -2757,6 +2833,13 @@ async function handleApi(pathname, request, env, authedUserId) {
         if (!Array.isArray(hiddenArr)) hiddenArr = [];
         hiddenArr = hiddenArr.filter(function (k) { return typeof k === 'string' && k.length <= 600; }).slice(0, 200);
         userData[field] = JSON.stringify(hiddenArr);
+      }
+      if (field === 'phone') {
+        /* 2026-12-16 ユーザー名簿の連絡先。数字・ハイフン・括弧・+・空白だけ、30字まで。空なら消す */
+        await ensurePhoneColumn(env);
+        var phoneVal = String(userData[field] == null ? '' : userData[field]).replace(/[０-９]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); }).replace(/[ｰー－―‐]/g, '-').trim();
+        if (phoneVal.length > 30 || (phoneVal && !/^[0-9+\-() ]+$/.test(phoneVal))) return json({ error: 'invalid_phone' }, 400);
+        userData[field] = phoneVal || null;
       }
       if (field === 'notifyPrefs') {
         /* 2026-12-20 「新着お知らせ」の項目ごとのメール／ウェブ内設定。
@@ -4004,6 +4087,90 @@ async function handleApi(pathname, request, env, authedUserId) {
     return json({ error: 'not_found' }, 404);
   }
 
+  if (resource === 'bulletin-files' && request.method === 'POST' && !id) {
+    /* 掲示の添付。ワークフロー添付と同じくR2へ置き、/files/bulletin/:id で配る */
+    var bfForm;
+    try { bfForm = await request.formData(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+    var bfFile = bfForm.get('file');
+    if (!bfFile || typeof bfFile.arrayBuffer !== 'function') return json({ error: 'no_file' }, 400);
+    if ((bfFile.size || 0) > 50 * 1024 * 1024) return json({ error: 'file_too_large' }, 400);
+    var bfId = crypto.randomUUID();
+    var bfType = bfFile.type || 'application/octet-stream';
+    await env.MYOSOKU_BUCKET.put('bulletin/' + bfId, bfFile.stream(), {
+      httpMetadata: { contentType: bfType },
+      customMetadata: { fileName: bfFile.name || 'ファイル', uploadedBy: authedUserId }
+    });
+    return json({ id: bfId, name: bfFile.name || 'ファイル', size: bfFile.size || 0, contentType: bfType });
+  }
+  if (resource === 'bulletin-files' && request.method === 'DELETE' && id) {
+    /* 上げたが掲示に付けなかった添付（「外す」「やめる」）を消す。上げた本人だけ・どの掲示も使っていない物だけ */
+    if (!BULLETIN_FILE_ID_RE.test(id)) return json({ error: 'not_found' }, 404);
+    var bfdHead = await env.MYOSOKU_BUCKET.head('bulletin/' + id);
+    if (!bfdHead) return json({ ok: true });
+    if (!bfdHead.customMetadata || bfdHead.customMetadata.uploadedBy !== authedUserId) return json({ error: 'forbidden' }, 403);
+    await ensureBulletinSchema(env);
+    if (await bulletinFileInUse(env, id)) return json({ ok: true, kept: true });
+    await env.MYOSOKU_BUCKET.delete('bulletin/' + id);
+    return json({ ok: true });
+  }
+
+  if (resource === 'bulletins') {
+    /* 掲示板（サイボウズの掲示板の代わり）。全社員が読める・書ける。
+     * 直す・消すのは書いた本人と管理者だけ。 */
+    await ensureBulletinSchema(env);
+    if (request.method === 'GET' && !id) {
+      var blRes = await env.DB.prepare('SELECT id, title, category, authorId, authorName, filesJson, createdAt, updatedAt, substr(body, 1, 160) AS excerpt FROM bulletins ORDER BY createdAt DESC').all();
+      return json((blRes.results || []).map(parseBulletinRow));
+    }
+    if (request.method === 'GET' && id) {
+      var blRow = await env.DB.prepare('SELECT * FROM bulletins WHERE id = ?').bind(id).first();
+      if (!blRow) return json({ error: 'not_found' }, 404);
+      return json(parseBulletinRow(blRow));
+    }
+    if ((request.method === 'POST' && !id) || (request.method === 'PUT' && id)) {
+      var blData;
+      try { blData = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+      var blTitle = String((blData && blData.title) || '').trim();
+      var blBody = String((blData && blData.body) || '');
+      var blCat = String((blData && blData.category) || '');
+      if (!blTitle) return json({ error: 'title_required' }, 400);
+      if (blTitle.length > 200 || blBody.length > 30000) return json({ error: 'too_long' }, 400);
+      if (BULLETIN_CATEGORIES.indexOf(blCat) === -1) return json({ error: 'invalid_category' }, 400);
+      var blOld = null;
+      if (request.method === 'PUT') {
+        blOld = await env.DB.prepare('SELECT authorId, filesJson FROM bulletins WHERE id = ?').bind(id).first();
+        if (!blOld) return json({ error: 'not_found' }, 404);
+        if (blOld.authorId !== authedUserId && !(await isAdminUser(env, authedUserId))) return json({ error: 'forbidden' }, 403);
+      }
+      var blOldIds = blOld ? bulletinFileIds(blOld.filesJson) : [];
+      var blChecked = await verifyBulletinFiles(env, blData.files, authedUserId, blOldIds);
+      if (blChecked.error) return json({ error: blChecked.error }, 400);
+      var blFiles = blChecked.files;
+      var blNow = new Date().toISOString();
+      if (request.method === 'POST') {
+        var blAuthor = await env.DB.prepare('SELECT name FROM users WHERE id = ?').bind(authedUserId).first();
+        var blNewId = crypto.randomUUID();
+        await env.DB.prepare('INSERT INTO bulletins (id, title, body, category, authorId, authorName, filesJson, createdAt, updatedAt, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+          .bind(blNewId, blTitle, blBody, blCat, authedUserId, (blAuthor && blAuthor.name) || '', JSON.stringify(blFiles), blNow, blNow, null).run();
+        return json({ id: blNewId });
+      }
+      await env.DB.prepare('UPDATE bulletins SET title = ?, body = ?, category = ?, filesJson = ?, updatedAt = ? WHERE id = ?')
+        .bind(blTitle, blBody, blCat, JSON.stringify(blFiles), blNow, id).run();
+      var blKept = blFiles.map(function (f) { return f.id; });
+      await removeUnusedBulletinFiles(env, blOldIds.filter(function (x) { return blKept.indexOf(x) === -1; }));
+      return json({ ok: true });
+    }
+    if (request.method === 'DELETE' && id) {
+      var blDel = await env.DB.prepare('SELECT authorId, filesJson FROM bulletins WHERE id = ?').bind(id).first();
+      if (!blDel) return json({ error: 'not_found' }, 404);
+      if (blDel.authorId !== authedUserId && !(await isAdminUser(env, authedUserId))) return json({ error: 'forbidden' }, 403);
+      await env.DB.prepare('DELETE FROM bulletins WHERE id = ?').bind(id).run();
+      await removeUnusedBulletinFiles(env, bulletinFileIds(blDel.filesJson));
+      return json({ ok: true });
+    }
+    return json({ error: 'not_found' }, 404);
+  }
+
   if (resource === 'wiki-files') {
     /* 社内Wiki：ファイルのアップロード・削除は管理者のみ（ここでroleを確認する）。
      * 一覧の閲覧・ダウンロードは全員可能（ダウンロードは /files/wiki/:id 側）。 */
@@ -4762,6 +4929,19 @@ async function serveFile(pathname, env, authedUserId) {
     var taskFileName = (taskFileObj.customMetadata && taskFileObj.customMetadata.fileName) || 'file';
     var taskFileHeaders = fileResponseHeaders(taskFileObj.httpMetadata && taskFileObj.httpMetadata.contentType, taskFileName);
     return new Response(taskFileObj.body, { headers: taskFileHeaders });
+  }
+  if (pathname.indexOf('/files/bulletin/') === 0) {
+    var bfReqId = decodeURIComponent(pathname.slice('/files/bulletin/'.length));
+    if (!BULLETIN_FILE_ID_RE.test(bfReqId)) return new Response('Not found', { status: 404 });
+    var bfObj = await env.MYOSOKU_BUCKET.get('bulletin/' + bfReqId);
+    if (!bfObj) return new Response('Not found', { status: 404 });
+    var bfBy = bfObj.customMetadata && bfObj.customMetadata.uploadedBy;
+    if (bfBy !== authedUserId) {
+      await ensureBulletinSchema(env);
+      if (!(await bulletinFileInUse(env, bfReqId))) return new Response('Not found', { status: 404 });
+    }
+    var bfName = (bfObj.customMetadata && bfObj.customMetadata.fileName) || 'file';
+    return new Response(bfObj.body, { headers: fileResponseHeaders(bfObj.httpMetadata && bfObj.httpMetadata.contentType, bfName) });
   }
   if (pathname.indexOf('/files/wiki/') === 0) {
     var wikiFileId = decodeURIComponent(pathname.slice('/files/wiki/'.length));

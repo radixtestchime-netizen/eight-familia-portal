@@ -598,6 +598,39 @@
 
   /* ---------- ADMIN ---------- */
   .admin-wrap { padding: 40px 48px 64px; }
+  /* 2026-12-16 掲示板・ユーザー名簿（サイボウズから取り込み） */
+  .bb-tools { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 16px; }
+  .bb-tools select, .bb-tools input { padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--text); font: inherit; font-size: 16px; min-width: 0; }
+  .bb-tools input { flex: 1 1 200px; }
+  .bb-list { display: flex; flex-direction: column; gap: 8px; }
+  .bb-row { display: block; width: 100%; text-align: left; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; cursor: pointer; font: inherit; color: var(--text); }
+  .bb-row:hover { border-color: var(--accent); }
+  .bb-row-title { font-size: 15px; font-weight: 700; line-height: 1.5; overflow-wrap: anywhere; }
+  .bb-meta { font-size: 12.5px; color: var(--text-muted); margin-top: 4px; display: flex; flex-wrap: wrap; gap: 4px 12px; }
+  .bb-cat { display: inline-block; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border); font-size: 11.5px; }
+  .bb-empty { color: var(--text-muted); font-size: 14px; padding: 24px 4px; }
+  .bb-detail h2 { font-size: 20px; font-weight: 800; margin: 12px 0 6px; line-height: 1.5; overflow-wrap: anywhere; }
+  .bb-body { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15px; line-height: 1.8; margin: 18px 0; }
+  .bb-body a, .bb-files a { color: var(--accent); }
+  .bb-files { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 18px; padding: 0; list-style: none; }
+  .bb-files li { display: flex; gap: 8px; align-items: center; font-size: 14px; overflow-wrap: anywhere; }
+  .bb-files small { color: var(--text-muted); }
+  .bb-form .field { margin-bottom: 14px; }
+  .bb-form input[type=text], .bb-form select, .bb-form textarea { width: 100%; box-sizing: border-box; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--text); font: inherit; font-size: 16px; }
+  .bb-form textarea { min-height: 220px; line-height: 1.7; }
+  .bb-btns { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
+  .bb-err { color: var(--sun); font-size: 13px; margin: 6px 0 0; }
+  .mb-group { margin-bottom: 22px; }
+  .mb-group h2 { font-size: 14px; font-weight: 800; color: var(--text-muted); margin: 0 0 8px; }
+  .mb-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px; }
+  .mb-card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; min-width: 0; }
+  .mb-name { font-size: 15px; font-weight: 700; }
+  .mb-kana, .mb-sub { font-size: 12px; color: var(--text-muted); }
+  .mb-line { font-size: 14px; margin-top: 6px; overflow-wrap: anywhere; }
+  .mb-line a { color: var(--accent); }
+  .mb-edit { margin-top: 6px; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  .mb-edit input { flex: 1 1 140px; min-width: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; font: inherit; font-size: 16px; background: var(--surface); color: var(--text); }
+  .mb-small { padding: 6px 10px; font-size: 12.5px; }
   .admin-head { display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 28px; flex-wrap: wrap; gap: 16px; }
   .admin-eyebrow { font-size: 11px; font-weight: 700; color: var(--accent); letter-spacing: 0.04em; margin-bottom: 6px; }
   .admin-head h1 { font-size: 24px; font-weight: 800; color: var(--text); margin: 0 0 6px; }
@@ -1447,6 +1480,7 @@
             </div>
             <div class="wf-group">
               <div class="wf-group-title">営業部</div>
+              <button class="wf-item" data-action="open-wf" data-scope="営業部" data-name="APOINT申請">APOINT申請</button>
               <button class="wf-item" data-action="open-wf" data-scope="営業部" data-name="稟議">稟議</button>
               <button class="wf-item" data-action="open-wf" data-scope="営業部" data-name="パートナーシップ契約稟議">パートナーシップ契約稟議</button>
               <button class="wf-item" data-action="open-wf" data-scope="営業部" data-name="支払い依頼">支払い依頼</button>
@@ -1891,6 +1925,85 @@
   </section>
 
   <!-- ============ マニュアル（旧：社内Wiki） ============ -->
+  <section id="screen-bulletin" class="screen">
+    <div class="topbar">
+      <div class="brand" data-action="show" data-target="screen-portal">
+        <div class="brand-mark"><img src="/logo-mark.png" alt="エイトファミリアのロゴ"></div>
+        <div>
+          <div class="brand-name">エイトファミリア</div>
+          <div class="brand-sub">社内ポータル</div>
+        </div>
+      </div>
+      <button class="back-link" data-action="show" data-target="screen-portal">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>
+        ポータルへ戻る
+      </button>
+    </div>
+    <div class="admin-wrap">
+      <div id="bb-view-list">
+        <div class="admin-head">
+          <div>
+            <h1>掲示板</h1>
+            <p>社内へのお知らせを全員で共有します。どなたでも読めて、書き込めます。直す・消すは書いた本人と管理者だけです。</p>
+          </div>
+          <button class="btn-primary" type="button" data-bb="new">掲示を書き込む</button>
+        </div>
+        <div class="bb-tools">
+          <select id="bb-filter-cat" aria-label="カテゴリで絞る"><option value="">すべてのカテゴリ</option></select>
+          <input type="search" id="bb-filter-q" placeholder="標題・差出人で探す" aria-label="標題・差出人で探す">
+        </div>
+        <div class="bb-list" id="bb-list"></div>
+        <p class="bb-empty" id="bb-empty" style="display:none;">掲示はまだありません。</p>
+      </div>
+      <div id="bb-view-detail" class="bb-detail" style="display:none;">
+        <button class="btn-text" type="button" data-bb="back" style="padding-left:0;">&lsaquo; 掲示の一覧へ戻る</button>
+        <div id="bb-detail-body"></div>
+      </div>
+      <div id="bb-view-form" class="bb-form form-card" style="display:none; max-width:760px;">
+        <h1 id="bb-form-head" style="font-size:20px; margin:0 0 16px;">掲示を書き込む</h1>
+        <div class="field"><label for="bb-f-title">標題（必須）</label><input type="text" id="bb-f-title" maxlength="200"></div>
+        <div class="field"><label for="bb-f-cat">カテゴリ（必須）</label><select id="bb-f-cat"></select></div>
+        <div class="field"><label for="bb-f-body">本文</label><textarea id="bb-f-body" maxlength="30000"></textarea></div>
+        <div class="field"><label for="bb-f-file">ファイル</label><input type="file" id="bb-f-file" multiple><ul class="bb-files" id="bb-f-files"></ul></div>
+        <p class="bb-err" id="bb-f-err" style="display:none;"></p>
+        <div class="bb-btns">
+          <button class="btn-primary" type="button" data-bb="save" id="bb-f-save">書き込む</button>
+          <button class="btn-text" type="button" data-bb="cancel">やめる</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="screen-meibo" class="screen">
+    <div class="topbar">
+      <div class="brand" data-action="show" data-target="screen-portal">
+        <div class="brand-mark"><img src="/logo-mark.png" alt="エイトファミリアのロゴ"></div>
+        <div>
+          <div class="brand-name">エイトファミリア</div>
+          <div class="brand-sub">社内ポータル</div>
+        </div>
+      </div>
+      <button class="back-link" data-action="show" data-target="screen-portal">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>
+        ポータルへ戻る
+      </button>
+    </div>
+    <div class="admin-wrap">
+      <div class="admin-head">
+        <div>
+          <h1>ユーザー名簿</h1>
+          <p>社員の部署・メール・電話番号の一覧です。ご自分の電話番号は「電話番号を変える」から直せます。</p>
+        </div>
+      </div>
+      <div class="bb-tools">
+        <select id="mb-filter-dep" aria-label="部署で絞る"><option value="">すべての部署</option></select>
+        <input type="search" id="mb-filter-q" placeholder="名前・よみで探す" aria-label="名前・よみで探す">
+      </div>
+      <div id="mb-list"></div>
+      <p class="bb-empty" id="mb-empty" style="display:none;">見つかりませんでした。</p>
+    </div>
+  </section>
+
   <section id="screen-wiki" class="screen">
     <div class="topbar">
       <div class="brand" data-action="show" data-target="screen-portal">
@@ -6682,6 +6795,10 @@
       icon: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2V3z"/><path d="M9 9h6M9 13h6"/></svg>' },
     { title: 'ワークフロー', url: '', target: 'screen-my-workflow',
       icon: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l2.5 2.5L16 8"/><rect x="3" y="3" width="18" height="18" rx="3"/></svg>' },
+    { title: '掲示板', url: '', target: 'screen-bulletin',
+      icon: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v11H9l-5 4V5z"/><path d="M8 9h8M8 12h5"/></svg>' },
+    { title: 'ユーザー名簿', url: '', target: 'screen-meibo',
+      icon: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="18" rx="2"/><circle cx="12" cy="10" r="2.6"/><path d="M8 17c.8-2 2.2-3 4-3s3.2 1 4 3"/></svg>' },
     { title: 'マニュアル等', url: '', target: 'screen-wiki',
       icon: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5C4 4.7 4.7 4 5.5 4H12v16H5.5A1.5 1.5 0 0 1 4 18.5v-13Z"/><path d="M20 5.5c0-.8-.7-1.5-1.5-1.5H12v16h6.5c.8 0 1.5-.7 1.5-1.5v-13Z"/></svg>' },
     { title: '物件登録', url: '', target: 'screen-properties2',
@@ -7854,6 +7971,19 @@
         { key: 'other2', type: 'file', label: 'その他②' }
       ]
     },
+    '営業部||APOINT申請': {
+      /* 2026-12-16 サイボウズの「営業部」APOINT申請と同じ項目（名前は申請者が自動で入る） */
+      notice: 'アポイントを取得したら「APOINTカード」を作成し、申請してください。',
+      fields: [
+        { key: 'title', type: 'text', label: '標題' },
+        { key: 'applyDate', type: 'date', label: '申請日' },
+        { key: 'apoGetDate', type: 'date', label: 'APO取得日' },
+        { key: 'apoDate', type: 'date', label: 'APO予定日' },
+        { key: 'apointCard', type: 'file', label: 'APOINTカード' },
+        { key: 'other1', type: 'file', label: 'その他1' },
+        { key: 'other2', type: 'file', label: 'その他2' }
+      ]
+    },
     '営業部||パートナーシップ契約稟議': {
       fields: [
         { key: 'title', type: 'text', label: '標題', default: '○○様　パートナーシップ契約締結の件' },
@@ -8465,6 +8595,7 @@
       { key: '全社||請求書作成依頼', name: '請求書作成依頼' }
     ] },
     { title: '営業部', items: [
+      { key: '営業部||APOINT申請', name: 'APOINT申請' },
       { key: '営業部||稟議', name: '稟議' },
       { key: '営業部||パートナーシップ契約稟議', name: 'パートナーシップ契約稟議' },
       { key: '営業部||支払い依頼', name: '支払い依頼' },
@@ -15742,6 +15873,319 @@
     // 初回表示から少し経ったら一度だけ登場させる
     setTimeout(runMascotWalk, 6000);
   })();
+</script>
+<script>
+/* 2026-12-16 掲示板・ユーザー名簿（サイボウズから取り込み）。
+ * 画面が開いた時（リロードでの復元も含む）に読み込む。 */
+(function () {
+  var CATS = ['全体', '全社', '役員', '営業部', '業務部', '流通課', '人事総務課', '契約管理課', '営業推進課', '賃貸管理課', '財務部', '財務課', '経理課', '情報管理部', '保険事業部', 'ファミライフ'];
+  var DEP_ORDER = ['管理者', '営業部', '業務部', '業務部流通課', '業務部契約管理課', '業務部賃貸管理課', '業務部人事総務課', '財務経理部', 'ファミライフ'];
+  var HIDE_USER_IDS = ['u1']; /* 最初から入っていた見本の社員 */
+  var me = null, posts = [], users = [], formFiles = [], editingId = null, uploading = 0, editingPhoneId = null, formGen = 0, savedFileIds = [];
+
+  function $(id) { return document.getElementById(id); }
+  function h(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function day(iso) {
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    var j = new Date(d.getTime() + 9 * 3600 * 1000);
+    return j.getUTCFullYear() + '/' + (j.getUTCMonth() + 1) + '/' + j.getUTCDate() + '（' + '日月火水木金土'.charAt(j.getUTCDay()) + '）';
+  }
+  function size(n) {
+    n = Number(n) || 0;
+    if (n >= 1048576) return (n / 1048576).toFixed(1) + 'MB';
+    if (n >= 1024) return Math.round(n / 1024) + 'KB';
+    return n + 'B';
+  }
+  function linkify(text) {
+    return h(text).replace(/https?:\/\/[^\s<>"']+/g, function (u) {
+      return '<a href="' + u + '" target="_blank" rel="noopener">' + u + '</a>';
+    });
+  }
+  function getMe() {
+    if (me) return Promise.resolve(me);
+    return fetch('/api/me').then(function (r) { return r.ok ? r.json() : null; }).then(function (d) { me = d; return d; });
+  }
+  function isAdmin() { return !!(me && me.role === '管理者'); }
+
+  /* ---------- 掲示板 ---------- */
+  function show(which) {
+    $('bb-view-list').style.display = which === 'list' ? '' : 'none';
+    $('bb-view-detail').style.display = which === 'detail' ? '' : 'none';
+    $('bb-view-form').style.display = which === 'form' ? '' : 'none';
+    window.scrollTo(0, 0);
+  }
+  function fillCats() {
+    var f = $('bb-filter-cat');
+    if (f.options.length <= 1) f.insertAdjacentHTML('beforeend', CATS.map(function (c) { return '<option>' + h(c) + '</option>'; }).join(''));
+    var g = $('bb-f-cat');
+    if (!g.options.length) g.innerHTML = CATS.map(function (c) { return '<option>' + h(c) + '</option>'; }).join('');
+  }
+  function loadPosts() {
+    fillCats();
+    return Promise.all([getMe(), fetch('/api/bulletins').then(function (r) {
+      if (!r.ok) throw new Error('x');
+      return r.json();
+    })]).then(function (a) {
+      posts = Array.isArray(a[1]) ? a[1] : [];
+      renderList();
+    }).catch(function () {
+      $('bb-list').innerHTML = '';
+      $('bb-empty').textContent = '読み込めませんでした。時間をおいて開き直してください。';
+      $('bb-empty').style.display = '';
+    });
+  }
+  function renderList() {
+    var cat = $('bb-filter-cat').value, q = $('bb-filter-q').value.trim();
+    var rows = posts.filter(function (p) {
+      if (cat && p.category !== cat) return false;
+      if (q && (p.title + ' ' + (p.authorName || '')).indexOf(q) === -1) return false;
+      return true;
+    });
+    $('bb-list').innerHTML = rows.map(function (p) {
+      var n = (p.files || []).length;
+      return '<button type="button" class="bb-row" data-bb="open" data-id="' + h(p.id) + '">' +
+        '<div class="bb-row-title">' + h(p.title) + '</div>' +
+        '<div class="bb-meta"><span class="bb-cat">' + h(p.category || '') + '</span><span>' + h(p.authorName || '') + '</span><span>' + h(day(p.createdAt)) + '</span>' +
+        (n ? '<span>添付 ' + n + '件</span>' : '') + '</div></button>';
+    }).join('');
+    $('bb-empty').textContent = posts.length ? '当てはまる掲示はありません。' : '掲示はまだありません。';
+    $('bb-empty').style.display = rows.length ? 'none' : '';
+  }
+  function openPost(id) {
+    $('bb-detail-body').innerHTML = '<p class="bb-empty">読み込み中…</p>';
+    show('detail');
+    fetch('/api/bulletins/' + encodeURIComponent(id)).then(function (r) {
+      if (!r.ok) throw new Error('x');
+      return r.json();
+    }).then(function (p) {
+      var canEdit = me && (p.authorId === me.id || isAdmin());
+      var files = (p.files || []).map(function (f) {
+        return '<li><a href="/files/bulletin/' + encodeURIComponent(f.id) + '" target="_blank" rel="noopener">' + h(f.name) + '</a><small>' + h(size(f.size)) + '</small></li>';
+      }).join('');
+      var edited = p.updatedAt && p.createdAt && p.updatedAt.slice(0, 16) !== p.createdAt.slice(0, 16) && String(p.source || '').indexOf('cybozu') !== 0;
+      $('bb-detail-body').innerHTML =
+        '<h2>' + h(p.title) + '</h2>' +
+        '<div class="bb-meta"><span class="bb-cat">' + h(p.category || '') + '</span><span>' + h(p.authorName || '') + '</span><span>' + h(day(p.createdAt)) + '</span>' +
+        (edited ? '<span>（' + h(day(p.updatedAt)) + 'に更新）</span>' : '') +
+        (String(p.source || '').indexOf('cybozu') === 0 ? '<span>サイボウズから移した掲示</span>' : '') + '</div>' +
+        (p.body ? '<div class="bb-body">' + linkify(p.body) + '</div>' : '<div style="height:12px"></div>') +
+        (files ? '<div class="theme-swatch-group-label">ファイル</div><ul class="bb-files">' + files + '</ul>' : '') +
+        (canEdit ? '<div class="bb-btns"><button class="btn-secondary" type="button" data-bb="edit" data-id="' + h(p.id) + '">直す</button><button class="btn-text" type="button" data-bb="del" data-id="' + h(p.id) + '">消す</button></div>' : '');
+      $('bb-detail-body').dataset.post = JSON.stringify(p);
+    }).catch(function () {
+      $('bb-detail-body').innerHTML = '<p class="bb-empty">この掲示は開けませんでした。消された可能性があります。</p>';
+    });
+  }
+  function renderFormFiles() {
+    $('bb-f-files').innerHTML = formFiles.map(function (f, i) {
+      return '<li><span>' + h(f.name) + '</span><small>' + h(size(f.size)) + '</small><button class="btn-text mb-small" type="button" data-bb="unfile" data-i="' + i + '">外す</button></li>';
+    }).join('') + (uploading ? '<li><small>ファイルを送っています…（' + uploading + '件）</small></li>' : '');
+  }
+  function openForm(p) {
+    fillCats();
+    editingId = p ? p.id : null;
+    formFiles = p ? (p.files || []).slice() : [];
+    savedFileIds = formFiles.map(function (f) { return f.id; });
+    formGen++; uploading = 0; /* 前の書きかけで送っていた添付が、この掲示に混ざらないようにする */
+    $('bb-form-head').textContent = p ? '掲示を直す' : '掲示を書き込む';
+    $('bb-f-save').textContent = p ? '直した内容で保存する' : '書き込む';
+    $('bb-f-title').value = p ? p.title : '';
+    $('bb-f-cat').value = p ? p.category : '全社';
+    $('bb-f-body').value = p ? (p.body || '') : '';
+    $('bb-f-file').value = '';
+    $('bb-f-err').style.display = 'none';
+    $('bb-view-form').dataset.snap = snap();
+    renderFormFiles();
+    show('form');
+  }
+  function snap() { return [$('bb-f-title').value, $('bb-f-cat').value, $('bb-f-body').value, JSON.stringify(formFiles)].join('\u0001'); }
+  function formError(t) { $('bb-f-err').textContent = t; $('bb-f-err').style.display = ''; }
+  function upload(files) {
+    Array.prototype.forEach.call(files, function (file) {
+      if (file.size > 50 * 1024 * 1024) { formError('「' + file.name + '」は50MBを超えているため付けられません。'); return; }
+      if (formFiles.length + uploading >= 20) { formError('ファイルは1つの掲示に20件までです。'); return; }
+      var gen = formGen;
+      uploading++; renderFormFiles();
+      var fd = new FormData(); fd.append('file', file);
+      fetch('/api/bulletin-files', { method: 'POST', body: fd }).then(function (r) {
+        if (!r.ok) throw new Error('x');
+        return r.json();
+      }).then(function (f) { if (gen === formGen) formFiles.push(f); else dropFile(f.id); }).catch(function () {
+        if (gen === formGen) formError('「' + file.name + '」を送れませんでした。もう一度選んでください。');
+      }).then(function () { if (gen === formGen) { uploading--; renderFormFiles(); } });
+    });
+    $('bb-f-file').value = '';
+  }
+  /* 保存していない添付（この画面で上げた物）の実体を消す。保存済みの掲示に付いている物は触らない */
+  function dropFile(id) {
+    if (!id || savedFileIds.indexOf(id) !== -1) return;
+    fetch('/api/bulletin-files/' + encodeURIComponent(id), { method: 'DELETE' }).catch(function () { /* 消せなくても画面は止めない */ });
+  }
+  function dropUnsaved() {
+    formFiles.forEach(function (f) { dropFile(f.id); });
+  }
+  function save() {
+    var title = $('bb-f-title').value.trim();
+    if (!title) { formError('標題を入れてください。'); $('bb-f-title').focus(); return; }
+    if (uploading) { formError('ファイルを送り終えるまでお待ちください。'); return; }
+    var btn = $('bb-f-save'); btn.disabled = true;
+    var body = { title: title, category: $('bb-f-cat').value, body: $('bb-f-body').value, files: formFiles };
+    fetch(editingId ? '/api/bulletins/' + encodeURIComponent(editingId) : '/api/bulletins', {
+      method: editingId ? 'PUT' : 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    }).then(function (r) {
+      if (!r.ok) throw new Error('x');
+      return r.json();
+    }).then(function (d) {
+      var id = editingId || d.id;
+      return loadPosts().then(function () { openPost(id); });
+    }).catch(function () {
+      formError('保存できませんでした。通信の状態を確かめて、もう一度押してください。');
+    }).then(function () { btn.disabled = false; });
+  }
+  function del(id) {
+    if (!window.confirm('この掲示を消します。元に戻せません。よろしいですか？')) return;
+    fetch('/api/bulletins/' + encodeURIComponent(id), { method: 'DELETE' }).then(function (r) {
+      if (!r.ok) throw new Error('x');
+      return loadPosts().then(function () { show('list'); });
+    }).catch(function () { window.alert('消せませんでした。もう一度お試しください。'); });
+  }
+
+  /* ---------- ユーザー名簿 ---------- */
+  function depRank(d) { var i = DEP_ORDER.indexOf(d); return i === -1 ? 99 : i; }
+  function loadUsers() {
+    return Promise.all([getMe(), fetch('/api/users').then(function (r) {
+      if (!r.ok) throw new Error('x');
+      return r.json();
+    })]).then(function (a) {
+      users = (Array.isArray(a[1]) ? a[1] : []).filter(function (u) { return HIDE_USER_IDS.indexOf(u.id) === -1; });
+      var deps = [];
+      users.forEach(function (u) { if (u.department && deps.indexOf(u.department) === -1) deps.push(u.department); });
+      deps.sort(function (x, y) { return depRank(x) - depRank(y) || (x < y ? -1 : 1); });
+      var sel = $('mb-filter-dep'), cur = sel.value;
+      sel.innerHTML = '<option value="">すべての部署</option>' + deps.map(function (d) { return '<option>' + h(d) + '</option>'; }).join('');
+      sel.value = cur;
+      renderUsers();
+    }).catch(function () {
+      $('mb-list').innerHTML = '';
+      $('mb-empty').textContent = '読み込めませんでした。時間をおいて開き直してください。';
+      $('mb-empty').style.display = '';
+    });
+  }
+  function kanaOf(u) { return (u.kana || '').replace(/\s/g, ''); }
+  function renderUsers() {
+    var dep = $('mb-filter-dep').value, q = $('mb-filter-q').value.replace(/\s/g, '');
+    var rows = users.filter(function (u) {
+      if (dep && u.department !== dep) return false;
+      if (q) {
+        var hira = kanaOf(u).replace(/[ァ-ヶ]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0x60); });
+        if (((u.name || '').replace(/\s/g, '') + kanaOf(u) + hira).indexOf(q) === -1) return false;
+      }
+      return true;
+    });
+    var groups = {};
+    rows.forEach(function (u) { var d = u.department || 'その他'; (groups[d] = groups[d] || []).push(u); });
+    var names = Object.keys(groups).sort(function (x, y) { return depRank(x) - depRank(y) || (x < y ? -1 : 1); });
+    $('mb-list').innerHTML = names.map(function (d) {
+      var list = groups[d].sort(function (x, y) { var a = kanaOf(x) || x.name || '', b = kanaOf(y) || y.name || ''; return a < b ? -1 : a > b ? 1 : 0; });
+      return '<div class="mb-group"><h2>' + h(d) + '（' + list.length + '人）</h2><div class="mb-cards">' + list.map(card).join('') + '</div></div>';
+    }).join('');
+    $('mb-empty').textContent = '見つかりませんでした。';
+    $('mb-empty').style.display = rows.length ? 'none' : '';
+  }
+  function card(u) {
+    var canEdit = me && (u.id === me.id || isAdmin());
+    var phone = u.phone || '';
+    var phoneHtml;
+    if (editingPhoneId === u.id) {
+      phoneHtml = '<div class="mb-edit"><input type="tel" id="mb-phone-in" value="' + h(phone) + '" maxlength="30" placeholder="090-1234-5678" aria-label="電話番号">' +
+        '<button class="btn-primary mb-small" type="button" data-mb="save" data-id="' + h(u.id) + '">保存</button>' +
+        '<button class="btn-text mb-small" type="button" data-mb="cancel">やめる</button></div><p class="bb-err" id="mb-phone-err" style="display:none;"></p>';
+    } else {
+      phoneHtml = '<div class="mb-line">電話：' + (phone ? '<a href="tel:' + h(phone.replace(/[^0-9+]/g, '')) + '">' + h(phone) + '</a>' : '<span class="mb-sub">未登録</span>') +
+        (canEdit ? ' <button class="btn-text mb-small" type="button" data-mb="edit" data-id="' + h(u.id) + '">電話番号を変える</button>' : '') + '</div>';
+    }
+    return '<div class="mb-card"><div class="mb-name">' + h(u.name || '') + '</div>' +
+      (u.kana ? '<div class="mb-kana">' + h(u.kana) + '</div>' : '') +
+      ((u.title && u.title !== '一般') ? '<div class="mb-sub">' + h(u.title) + '</div>' : '') +
+      '<div class="mb-line">メール：' + (u.email ? '<a href="mailto:' + h(u.email) + '">' + h(u.email) + '</a>' : '<span class="mb-sub">未登録</span>') + '</div>' +
+      phoneHtml + '</div>';
+  }
+  function savePhone(id) {
+    var v = $('mb-phone-in').value.trim();
+    fetch('/api/users/' + encodeURIComponent(id), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ phone: v }) })
+      .then(function (r) {
+        if (r.status === 400) throw new Error('fmt');
+        if (!r.ok) throw new Error('x');
+        users.forEach(function (u) { if (u.id === id) u.phone = v.replace(/[０-９]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); }).replace(/[ｰー－―‐]/g, '-') || null; });
+        editingPhoneId = null; renderUsers();
+      }).catch(function (e) {
+        var el = $('mb-phone-err');
+        el.textContent = e.message === 'fmt' ? '数字とハイフンで入れてください（例：090-1234-5678）。' : '保存できませんでした。もう一度押してください。';
+        el.style.display = '';
+      });
+  }
+
+  /* ---------- 押した時 ---------- */
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-bb]');
+    if (b) {
+      var a = b.dataset.bb;
+      if (a === 'new') openForm(null);
+      else if (a === 'open') openPost(b.dataset.id);
+      else if (a === 'back') show('list');
+      else if (a === 'edit') { try { openForm(JSON.parse($('bb-detail-body').dataset.post)); } catch (x) { /* 無ければ何もしない */ } }
+      else if (a === 'del') del(b.dataset.id);
+      else if (a === 'save') save();
+      else if (a === 'unfile') { var gone = formFiles.splice(Number(b.dataset.i), 1)[0]; if (gone) dropFile(gone.id); renderFormFiles(); }
+      else if (a === 'cancel') {
+        if (snap() !== $('bb-view-form').dataset.snap && !window.confirm('書きかけの内容があります。保存せずに閉じますか？')) return;
+        dropUnsaved(); formGen++; uploading = 0;
+        if (editingId) openPost(editingId); else show('list');
+      }
+      return;
+    }
+    var m = e.target.closest('[data-mb]');
+    if (m) {
+      var k = m.dataset.mb;
+      if (k === 'edit') { editingPhoneId = m.dataset.id; renderUsers(); var inp = $('mb-phone-in'); if (inp) inp.focus(); }
+      else if (k === 'cancel') { editingPhoneId = null; renderUsers(); }
+      else if (k === 'save') savePhone(m.dataset.id);
+    }
+  });
+  document.addEventListener('change', function (e) {
+    if (e.target.id === 'bb-f-file' && e.target.files && e.target.files.length) upload(e.target.files);
+    else if (e.target.id === 'bb-filter-cat') renderList();
+    else if (e.target.id === 'mb-filter-dep') renderUsers();
+  });
+  document.addEventListener('input', function (e) {
+    if (e.target.id === 'bb-filter-q') renderList();
+    else if (e.target.id === 'mb-filter-q') renderUsers();
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.target.id === 'mb-phone-in' && e.key === 'Enter') { e.preventDefault(); var s = document.querySelector('[data-mb="save"]'); if (s) s.click(); }
+  });
+
+  /* 画面が開いた時（タイルから・リロードで戻った時）に読み込む */
+  function watch(id, onOpen) {
+    var el = $(id);
+    if (!el) return;
+    var was = el.classList.contains('is-active');
+    if (was) onOpen();
+    new MutationObserver(function () {
+      var now = el.classList.contains('is-active');
+      if (now && !was) onOpen();
+      was = now;
+    }).observe(el, { attributes: true, attributeFilter: ['class'] });
+  }
+  watch('screen-bulletin', function () { show('list'); loadPosts(); });
+  watch('screen-meibo', function () { editingPhoneId = null; loadUsers(); });
+})();
+
 </script>
 </body>
 </html>
