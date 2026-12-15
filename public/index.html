@@ -11223,13 +11223,10 @@
       { k: 'railway1', l: '沿線１' }, { k: 'station1', l: '駅１' }, { k: 'walk1', l: '徒歩１（分）' },
       { k: 'railway2', l: '沿線２' }, { k: 'station2', l: '駅２' }, { k: 'walk2', l: '徒歩２（分）' }
     ]},
-    { key: 'saleInfo', label: '販売中一覧・表示項目', cls: 'is-bank', fields: [
-      { k: 'endSettlementDate', l: 'エンド決済予定日', type: 'date' },
-      { k: 'bank', l: '金融機関' },
-      { k: 'customerName', l: '顧客名' },
-      { k: 'assignee', l: '営業担当' },
-      { k: 'registrationStatus', l: '登記状況' }
-    ]},
+    /* 2026-12-20 「販売中一覧・表示項目」セクションは削除（要望により物件登録
+     * フォームからは非表示化）。endSettlementDate／bank／customerName／
+     * assignee／registrationStatusの列・データ自体は残しており、販売中物件
+     * 一覧（renderSaleListTable）の表示にはこれまで通り使われる。 */
     /* 2026-12-18 「住戸情報」を「号室情報」に改称し、「方角」は削除。
      * 「間取り」はプルダウン（1K／1R／1DK／1LDK）＋それ以外は「その他（自由入力）」
      * を選ぶと直接入力できるようにした（combo指定、下のbuildDynFieldSection参照）。
