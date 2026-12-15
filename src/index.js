@@ -2571,10 +2571,14 @@ async function handleApi(pathname, request, env, authedUserId) {
        * しまうと自分や他人の権限を勝手に「管理者」へ昇格できてしまうため、
        * 対象が自分自身であっても必ず管理者のみに限定する。
        * それ以外の項目（よく使うリンク・表示設定・カレンダー関連など）は、
-       * 本人による自己設定として従来どおり誰でも自分の分だけ変更できる。 */
+       * 本人による自己設定として従来どおり誰でも自分の分だけ変更できる。
+       * 2026-12-15 notifyEmail（通知先メールアドレス）は、以前はここに
+       * 含めて管理者限定にしていたが、社員本人が自分の通知先を登録・変更
+       * できるようにしたいとのことで、自己編集（isSelfEdit）も許可する
+       * 対象へ変更した。他人のnotifyEmailを変更できるのは引き続き管理者のみ。 */
       var isSelfEdit = id === authedUserId;
       var editorIsAdmin = await isAdminUser(env, authedUserId);
-      if (field === 'department' || field === 'role' || field === 'notifyEmail') {
+      if (field === 'department' || field === 'role') {
         if (!editorIsAdmin) return json({ error: 'forbidden' }, 403);
       } else if (!isSelfEdit && !editorIsAdmin) {
         return json({ error: 'forbidden' }, 403);

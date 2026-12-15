@@ -729,6 +729,7 @@
   .ssl-edit-row input[type="text"] { border: 1px solid var(--border); border-radius: 8px; padding: 7px 9px; font-size: 12.5px; font-family: inherit; color: var(--text); background: var(--surface); }
   .ssl-edit-row .ssl-title-input { width: 180px; font-weight: 700; }
   .ssl-edit-row .ssl-url-input { flex: 1; min-width: 220px; }
+  #email-notif-address-input { border: 1px solid var(--border); border-radius: 8px; padding: 7px 9px; font-size: 12.5px; font-family: inherit; color: var(--text); background: var(--surface); }
   .approver-box { min-height: 36px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); font-size: 12.5px; display: flex; flex-direction: column; gap: 4px; }
   .approver-chip { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .approver-chip .chip-remove { border: none; background: none; color: var(--text-faint); font-size: 13px; line-height: 1; cursor: pointer; padding: 2px 4px; }
@@ -1247,6 +1248,11 @@
         <div id="email-notif-section">
           <div class="theme-swatch-group-label">メール通知</div>
           <p class="theme-modal-hint" style="margin-top:0;">ポータルの「新着お知らせ」に届く内容（承認・確認・タスク・日程アンケートなど）を、メールでも受け取れます。</p>
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px;">
+            <input type="email" id="email-notif-address-input" placeholder="通知を受け取るメールアドレス" style="flex:1; min-width:220px;">
+            <button class="btn-secondary" type="button" id="email-notif-address-save-btn" data-action="save-email-notif-address">保存</button>
+          </div>
+          <p class="theme-modal-hint" id="email-notif-address-status" style="margin-top:0;"></p>
           <label style="display:flex; align-items:center; gap:10px; font-size:13.5px; font-weight:700; cursor:pointer; min-height:44px;">
             <input type="checkbox" id="email-notif-toggle" style="width:20px; height:20px; margin:0;">
             メールでも受け取る
@@ -9809,21 +9815,58 @@
     return outputArray;
   }
 
-  /* 2026-12-14 メール通知の受け取りを本人が選ぶ（既定は受け取る・users.emailNotifyOff）。 */
+  /* 2026-12-14 メール通知の受け取りを本人が選ぶ（既定は受け取る・users.emailNotifyOff）。
+   * 2026-12-15 通知先メールアドレス自体も本人が登録・変更できるようにした
+   * （以前は管理者のみ変更可能だったが、社員一覧の実在メールアドレスを
+   * 本人が自分で入力できた方が運用しやすいとのことで変更。
+   * サーバー側のPUT /api/users/:id のnotifyEmailも自己編集を許可済み）。 */
   function updateEmailNotifUi() {
     var box = document.getElementById('email-notif-toggle');
     var statusEl = document.getElementById('email-notif-status');
+    var addrInput = document.getElementById('email-notif-address-input');
     if (!box || !currentUser) return;
     var addr = currentUser.notifyEmail || '';
+    if (addrInput && document.activeElement !== addrInput) addrInput.value = addr;
     if (!addr) {
       box.checked = false;
       box.disabled = true;
-      if (statusEl) statusEl.textContent = '通知用のメールアドレスが登録されていないため、メールは届きません。管理者にアドレスの登録をご依頼ください。';
+      if (statusEl) statusEl.textContent = '通知用のメールアドレスを登録すると、メールが届くようになります。';
       return;
     }
     box.disabled = false;
     box.checked = !currentUser.emailNotifyOff;
     if (statusEl) statusEl.textContent = box.checked ? ('送り先：' + addr) : 'メールは送りません（ポータルのお知らせには引き続き届きます）。';
+  }
+
+  function saveEmailNotifAddress() {
+    if (!currentUser) return;
+    var input = document.getElementById('email-notif-address-input');
+    var statusEl = document.getElementById('email-notif-address-status');
+    var saveBtn = document.getElementById('email-notif-address-save-btn');
+    if (!input) return;
+    var addr = input.value.trim();
+    if (addr && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(addr)) {
+      if (statusEl) statusEl.textContent = 'メールアドレスの形式が正しくありません。';
+      return;
+    }
+    var before = currentUser.notifyEmail;
+    if (saveBtn) saveBtn.disabled = true;
+    if (statusEl) statusEl.textContent = '保存中…';
+    fetch('/api/users/' + encodeURIComponent(currentUser._id), {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ notifyEmail: addr })
+    }).then(function (r) {
+      if (!r.ok) throw new Error('save_failed');
+      currentUser.notifyEmail = addr;
+      if (statusEl) statusEl.textContent = '保存しました。';
+      updateEmailNotifUi();
+    }).catch(function () {
+      currentUser.notifyEmail = before;
+      if (statusEl) statusEl.textContent = '保存できませんでした。時間をおいてもう一度お試しください。';
+    }).then(function () {
+      if (saveBtn) saveBtn.disabled = false;
+    });
   }
 
   function toggleEmailNotif(box) {
@@ -10962,7 +11005,19 @@
       var field = document.createElement('div');
       field.className = 'field';
       if (mode === 'form') {
-        if (f.opts) {
+        if (f.combo) {
+          /* プルダウン（決まった選択肢）＋「その他（自由入力）」を選ぶと直接
+           * 入力できる欄のペア。値そのものは隣の input（data-xx-field）が
+           * 持ち、保存・読み込みは他の項目と同じ仕組みのまま変更不要。
+           * 選択肢の切り替えはhandleComboSelectChangeで、既存データを開いた
+           * ときの選択状態の復元はsyncComboSelectsInで行う。 */
+          var comboOptsHtml = '<option value="">---</option>' + f.combo.map(function (o) {
+            return '<option value="' + esc(o) + '">' + esc(o) + '</option>';
+          }).join('') + '<option value="__other__">その他（自由入力）</option>';
+          field.innerHTML = '<label>' + esc(f.l) + '</label>' +
+            '<select class="admin-select" data-combo-for="' + f.k + '">' + comboOptsHtml + '</select>' +
+            '<input type="text" data-' + attr + '-field="' + f.k + '" placeholder="直接入力" style="margin-top:8px; display:none;">';
+        } else if (f.opts) {
           var optsHtml = '<option value="">---</option>' + f.opts.map(function (o) {
             return '<option>' + esc(o) + '</option>';
           }).join('');
@@ -10979,6 +11034,49 @@
     });
     block.appendChild(body);
     container.appendChild(block);
+  }
+
+  /* f.combo（プルダウン＋その他自由入力）の挙動。プルダウンを切り替えたら、
+   * 同じ.field内の実データ保持用input（data-xx-field）へ反映する。
+   * 「その他」を選んだときだけ自由入力欄を表示し、固定の選択肢を選んだ
+   * ときはその文字列をそのままinputへコピーして隠す。 */
+  function handleComboSelectChange(selectEl) {
+    var wrap = selectEl.closest('.field');
+    var input = wrap ? wrap.querySelector('input[type="text"]') : null;
+    if (!input) return;
+    if (selectEl.value === '__other__') {
+      input.style.display = '';
+      input.value = '';
+      input.focus();
+    } else {
+      input.style.display = 'none';
+      input.value = selectEl.value;
+    }
+  }
+
+  /* 既存データを読み込んだ後（物件編集フォームを開いた時・他物件からの
+   * コピー時）に呼び、保存されている値に応じてプルダウンの選択状態・
+   * 自由入力欄の表示/非表示を正しく復元する。値が固定の選択肢のどれとも
+   * 一致しない時だけ「その他」を選んで自由入力欄を表示する。 */
+  function syncComboSelectsIn(container) {
+    if (!container) return;
+    Array.prototype.slice.call(container.querySelectorAll('[data-combo-for]')).forEach(function (selectEl) {
+      var wrap = selectEl.closest('.field');
+      var input = wrap ? wrap.querySelector('input[type="text"]') : null;
+      if (!input) return;
+      var val = input.value || '';
+      var isFixedOption = Array.prototype.slice.call(selectEl.options).some(function (o) { return o.value === val; });
+      if (val && isFixedOption) {
+        selectEl.value = val;
+        input.style.display = 'none';
+      } else if (val) {
+        selectEl.value = '__other__';
+        input.style.display = '';
+      } else {
+        selectEl.value = '';
+        input.style.display = 'none';
+      }
+    });
   }
 
   /* ---- 物件登録（properties2） ---- */
@@ -11018,9 +11116,26 @@
       { k: 'sbjStatus', l: 'SBJ価格' },
       { k: 'aeonStatus', l: 'イオン価格' }
     ]},
-    { key: 'room', label: '住戸情報', cls: 'is-neutral', fields: [
-      { k: 'roomNumber', l: '号室' }, { k: 'layout', l: '間取り' }, { k: 'direction', l: '方角' },
-      { k: 'exclusiveAreaWall', l: '専有面積（壁芯）' }, { k: 'exclusiveAreaRegistry', l: '専有面積（登記）' }, { k: 'equipment', l: '設備' }
+    /* 2026-12-18 「住戸情報」を「号室情報」に改称し、「方角」は削除。
+     * 「間取り」はプルダウン（1K／1R／1DK／1LDK）＋それ以外は「その他（自由入力）」
+     * を選ぶと直接入力できるようにした（combo指定、下のbuildDynFieldSection参照）。
+     * 「管理費・税金」「賃貸情報（仕入れ時）」は単独セクションとしては廃止し、
+     * ここ（号室情報）へ見出し（f.g）付きの小グループとして統合した。
+     * 「管理予備金」は「管理準備金」に名称変更（データのキーmanagementReserveFeeは
+     * そのまま、表示ラベルのみ変更）。 */
+    { key: 'room', label: '号室情報', cls: 'is-neutral', fields: [
+      { k: 'roomNumber', l: '号室' },
+      { k: 'layout', l: '間取り', combo: ['1K', '1R', '1DK', '1LDK'] },
+      { k: 'exclusiveAreaWall', l: '専有面積（壁芯）' }, { k: 'exclusiveAreaRegistry', l: '専有面積（登記）' }, { k: 'equipment', l: '設備' },
+      { g: '管理費・税金' },
+      { k: 'managementFee', l: '管理費' }, { k: 'repairReserveFee', l: '修繕積立金' },
+      { k: 'managementReserveFee', l: '管理準備金' }, { k: 'repairReserveFund', l: '修繕積立基金' },
+      { k: 'propertyTaxLand', l: '固定資産税（土地）' }, { k: 'propertyTaxBuilding', l: '固定資産税（建物）' },
+      { k: 'cityPlanningTaxLand', l: '都市計画税（土地）' }, { k: 'cityPlanningTaxBuilding', l: '都市計画税（建物）' },
+      { k: 'totalFixedCityTax', l: '固都税合計' },
+      { g: '賃貸情報（仕入れ時）' },
+      { k: 'occupiedOrVacant', l: '入居中／空室' }, { k: 'rent', l: '賃料' }, { k: 'managementFeeRental', l: '管理費（賃貸）' },
+      { k: 'depositGuarantee', l: '敷金・保証金' }, { k: 'otherRentalRelated', l: 'その他賃貸関連' }
     ]},
     { key: 'valuation', label: '評価・販売', cls: 'is-neutral', fields: [
       { k: 'appraisalBank', l: '積算評価金融機関' }, { k: 'insightValuation', l: 'インサイト評価' },
@@ -11031,13 +11146,6 @@
     { key: 'received', label: '受領関連', cls: 'is-neutral', fields: [
       { k: 'leaseGuaranteeDocDate', l: '賃貸保証書類受領日' }, { k: 'keyReceivedDate', l: '鍵受領日' }, { k: 'contractDocReceivedDate', l: '契約書類受領日' }
     ]},
-    { key: 'tax', label: '管理費・税金', cls: 'is-neutral', fields: [
-      { k: 'managementFee', l: '管理費' }, { k: 'repairReserveFee', l: '修繕積立金' },
-      { k: 'managementReserveFee', l: '管理予備金' }, { k: 'repairReserveFund', l: '修繕積立基金' },
-      { k: 'propertyTaxLand', l: '固定資産税（土地）' }, { k: 'propertyTaxBuilding', l: '固定資産税（建物）' },
-      { k: 'cityPlanningTaxLand', l: '都市計画税（土地）' }, { k: 'cityPlanningTaxBuilding', l: '都市計画税（建物）' },
-      { k: 'totalFixedCityTax', l: '固都税合計' }
-    ]},
     { key: 'parties', label: '取引関係者', cls: 'is-neutral', fields: [
       { k: 'seller', l: '売主' }, { k: 'broker', l: '仲介業者' }, { k: 'outsourcingContractor', l: '業務委託先' }, { k: 'stampDuty', l: '印紙税' }
     ]},
@@ -11045,10 +11153,6 @@
       { k: 'purchasePrice', l: '仕入価格' }, { k: 'purchaseDeposit', l: '手付金' }, { k: 'purchaseInterim', l: '中間金' },
       { k: 'purchaseBalance', l: '残代金' }, { k: 'purchaseBrokerFee', l: '仲介手数料' },
       { k: 'purchaseOutsourcingFee', l: '業務委託費' }, { k: 'purchaseTotalPrice', l: '仕入合計金額' }
-    ]},
-    { key: 'rental', label: '賃貸状況（仕入時）', cls: 'is-neutral', fields: [
-      { k: 'occupiedOrVacant', l: '入居中／空室' }, { k: 'rent', l: '賃料' }, { k: 'managementFeeRental', l: '管理費（賃貸）' },
-      { k: 'depositGuarantee', l: '敷金・保証金' }, { k: 'otherRentalRelated', l: 'その他賃貸関連' }
     ]},
     { key: 'contractDocs', label: '契約・書類', cls: 'is-neutral', fields: [
       { k: 'priorContractExists', l: '先物契約有無' }, { k: 'docDeadline', l: '書類期日' }, { k: 'missingDocs', l: '不足書類' },
@@ -11231,6 +11335,7 @@
       el.value = src[el.dataset.p2Field] || '';
     });
     document.getElementById('p2f-notes').value = src.notes || '';
+    syncComboSelectsIn(document.getElementById('p2-f-groups'));
   }
 
   function openProperty2Form(id, defaultStatus) {
@@ -11249,6 +11354,7 @@
     document.querySelectorAll('#p2-f-groups [data-p2-field]').forEach(function (el) {
       el.value = (r && r[el.dataset.p2Field]) || '';
     });
+    syncComboSelectsIn(document.getElementById('p2-f-groups'));
     document.getElementById('p2f-notes').value = (r && r.notes) || '';
     pendingP2MyosokuFile = null;
     pendingP2SbjMyosokuFile = null;
@@ -15064,6 +15170,7 @@
     else if (action === 'close-theme-panel') { closeThemePanel(); }
     else if (action === 'push-notif-toggle') { togglePushNotif(); }
     else if (action === 'push-notif-test') { sendTestPushNotif(); }
+    else if (action === 'save-email-notif-address') { saveEmailNotifAddress(); }
     else if (action === 'select-theme') { selectTheme(el.dataset.kind, el.dataset.hex || null); }
     else if (action === 'open-progress') { openProgressDetail(el.dataset.id); }
     else if (action === 'new-progress') { openProgressForm(null); }
@@ -15284,6 +15391,8 @@
       if (pickedCust2) {
         document.getElementById('dlf-dealCustomerName').value = pickedCust2.name || '';
       }
+    } else if (e.target.matches('[data-combo-for]')) {
+      handleComboSelectChange(e.target);
     }
   });
 
