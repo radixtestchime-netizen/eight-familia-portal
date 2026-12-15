@@ -1263,6 +1263,12 @@
             <p class="theme-modal-hint" id="email-notif-test-status" style="margin-top:6px;"></p>
           </div>
         </div>
+        <div id="notify-prefs-section" style="margin-top:4px;">
+          <div class="theme-swatch-group-label">通知する項目</div>
+          <p class="theme-modal-hint" style="margin-top:0;">項目ごとに、メール・ポータル内の「新着お知らせ」をそれぞれ受け取るか選べます（チェックを外すとその項目だけ届かなくなります）。</p>
+          <div id="notify-prefs-list" style="display:flex; flex-direction:column; margin-top:6px;"></div>
+          <p class="theme-modal-hint" id="notify-prefs-status" style="margin-top:6px;"></p>
+        </div>
       </div>
     </div>
 
@@ -9800,6 +9806,7 @@
     renderThemeSwatches('theme-calendar-swatches', 'calendar', currentUser && currentUser.calendarColor);
     initPushNotifUi();
     updateEmailNotifUi();
+    renderNotifyPrefsUi();
     var backdrop = document.getElementById('theme-modal-backdrop');
     if (backdrop) backdrop.classList.add('is-open');
     lockBodyScroll();
@@ -9903,6 +9910,80 @@
     }).then(function () {
       if (btn) btn.disabled = false;
     });
+  }
+
+  /* 2026-12-20 「新着お知らせ」の項目ごとに、メール・ウェブ内（ポータルの
+   * 「新着お知らせ」）をそれぞれ受け取るかどうかを本人が選べるようにする。
+   * サーバー側のNOTIFICATION_TYPE_KEYSと同じ内容を一覧表示用に持つ
+   * （見出し文もサーバー側の各種お知らせのタイトルと揃えている）。 */
+  var NOTIFY_TYPE_DEFS = [
+    { key: 'approval_pending', l: 'ワークフローの承認があります' },
+    { key: 'confirm_pending', l: 'ワークフローの確認があります' },
+    { key: 'workflow_confirmed', l: '申請したワークフローが確認されました' },
+    { key: 'workflow_done', l: '申請したワークフローが決済されました' },
+    { key: 'task_assigned', l: 'あなたにタスクが依頼されました' },
+    { key: 'task_completed', l: 'あなたの依頼したタスクが完了されました' },
+    { key: 'poll_created', l: '日程アンケートに回答してください' },
+    { key: 'poll_cands_changed', l: '日程アンケートの候補が変わりました' },
+    { key: 'poll_fixed', l: '日程アンケートの日程が決まりました' },
+    { key: 'poll_due_soon', l: '日程アンケートの締切は明日です' },
+    { key: 'event_added', l: '予定に追加されました' }
+  ];
+
+  function currentNotifyPrefs() {
+    var raw = currentUser && currentUser.notifyPrefs;
+    if (!raw) return {};
+    try {
+      var p = JSON.parse(raw);
+      return (p && typeof p === 'object') ? p : {};
+    } catch (e) { return {}; }
+  }
+
+  function notifyPrefChecked(prefs, type, channel) {
+    if (!prefs[type]) return true;
+    return prefs[type][channel] !== false;
+  }
+
+  function renderNotifyPrefsUi() {
+    var wrap = document.getElementById('notify-prefs-list');
+    if (!wrap || !currentUser) return;
+    var prefs = currentNotifyPrefs();
+    wrap.innerHTML = NOTIFY_TYPE_DEFS.map(function (t) {
+      var emailChecked = notifyPrefChecked(prefs, t.key, 'email') ? ' checked' : '';
+      var webChecked = notifyPrefChecked(prefs, t.key, 'web') ? ' checked' : '';
+      return '<div class="notify-prefs-row" style="display:flex; align-items:center; gap:10px; padding:7px 0; border-bottom:1px solid var(--border);">' +
+        '<span style="flex:1; font-size:12.5px; color:var(--text);">' + esc(t.l) + '</span>' +
+        '<label style="display:flex; align-items:center; gap:4px; font-size:11.5px; white-space:nowrap; cursor:pointer;"><input type="checkbox" data-notify-type="' + t.key + '" data-notify-channel="email"' + emailChecked + ' style="width:16px; height:16px; margin:0;">メール</label>' +
+        '<label style="display:flex; align-items:center; gap:4px; font-size:11.5px; white-space:nowrap; cursor:pointer;"><input type="checkbox" data-notify-type="' + t.key + '" data-notify-channel="web"' + webChecked + ' style="width:16px; height:16px; margin:0;">ウェブ内</label>' +
+      '</div>';
+    }).join('');
+  }
+
+  function toggleNotifyPref(box) {
+    if (!currentUser || !box) return;
+    var type = box.getAttribute('data-notify-type');
+    var channel = box.getAttribute('data-notify-channel');
+    if (!type || !channel) return;
+    var prefs = currentNotifyPrefs();
+    if (!prefs[type]) prefs[type] = { web: true, email: true };
+    prefs[type][channel] = !!box.checked;
+    var statusEl = document.getElementById('notify-prefs-status');
+    var before = currentUser.notifyPrefs;
+    currentUser.notifyPrefs = JSON.stringify(prefs);
+    if (statusEl) statusEl.textContent = '保存中…';
+    box.disabled = true;
+    fetch('/api/users/' + encodeURIComponent(currentUser._id), {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ notifyPrefs: JSON.stringify(prefs) })
+    }).then(function (r) {
+      if (!r.ok) throw new Error('save_failed');
+      if (statusEl) statusEl.textContent = '保存しました。';
+    }).catch(function () {
+      currentUser.notifyPrefs = before;
+      box.checked = !box.checked;
+      if (statusEl) statusEl.textContent = '保存できませんでした。時間をおいてもう一度お試しください。';
+    }).then(function () { box.disabled = false; });
   }
 
   function toggleEmailNotif(box) {
@@ -15349,6 +15430,7 @@
 
   document.addEventListener('change', function (e) {
     if (e.target.id === 'email-notif-toggle') { toggleEmailNotif(e.target); return; }
+    if (e.target.matches('[data-notify-type]')) { toggleNotifyPref(e.target); return; }
     if (e.target.matches('[data-cal-watch]')) {
       toggleCalWatch(e.target.dataset.calWatch, e.target.checked);
     } else if (e.target.matches('[data-poll-member]')) {

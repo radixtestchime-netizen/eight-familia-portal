@@ -33,7 +33,7 @@ function isRememberedPrivateGid(creatorId, gid) {
   return !!gid && !!creatorId && PRIVATE_GID_FALLBACK.has(creatorId + '|' + gid);
 }
 
-const USER_EDITABLE_FIELDS = ['department', 'role', 'quickLinks', 'title', 'workflowLastSeenAt', 'themeAccent', 'themeBg', 'calendarColor', 'calendarWatchIds', 'calendarViewMode', 'notifyEmail', 'emailNotifyOff', 'hiddenQuickLinks'];
+const USER_EDITABLE_FIELDS = ['department', 'role', 'quickLinks', 'title', 'workflowLastSeenAt', 'themeAccent', 'themeBg', 'calendarColor', 'calendarWatchIds', 'calendarViewMode', 'notifyEmail', 'emailNotifyOff', 'hiddenQuickLinks', 'notifyPrefs'];
 
 const PROGRESS_FIELDS = [
   'propertyId', 'progressStatus', 'settlementDate', 'purchaseNo', 'roomNumber', 'companion', 'site', 'notes',
@@ -1643,15 +1643,19 @@ async function sendApprovalRequestEmails(env, recipientUserIds, requestInfo) {
   if (!ids.length) return;
   var placeholders = ids.map(function () { return '?'; }).join(', ');
   await ensureEmailNotifyColumn(env);
-  var stmt = env.DB.prepare('SELECT id, name, notifyEmail, emailNotifyOff FROM users WHERE id IN (' + placeholders + ')');
+  await ensureNotifyPrefsColumn(env);
+  var stmt = env.DB.prepare('SELECT id, name, notifyEmail, emailNotifyOff, notifyPrefs FROM users WHERE id IN (' + placeholders + ')');
   var result;
   try {
     result = await stmt.bind.apply(stmt, ids).all();
   } catch (e) {
     return;
   }
-  /* メール通知を「受け取らない」にした人には送らない（パスワード設定の案内だけは必ず送る） */
-  var rows = (result.results || []).filter(function (r) { return r.notifyEmail && (false || !r.emailNotifyOff); });
+  /* メール通知を「受け取らない」にした人・この種類（approval_pending）の
+   * メールを個別にオフにした人には送らない（パスワード設定の案内だけは必ず送る） */
+  var rows = (result.results || []).filter(function (r) {
+    return r.notifyEmail && !r.emailNotifyOff && notifyPrefAllows(parseNotifyPrefs(r.notifyPrefs), 'approval_pending', 'email');
+  });
   if (!rows.length) return;
   var subject = '【社内ポータル】承認依頼：' + (requestInfo.title || requestInfo.workflowType || '新規申請');
   var bodyText =
@@ -1713,15 +1717,24 @@ async function sendNotificationEmails(env, recipientUserIds, subject, bodyText, 
   if (!ids.length) return;
   var placeholders = ids.map(function () { return '?'; }).join(', ');
   await ensureEmailNotifyColumn(env);
-  var stmt = env.DB.prepare('SELECT id, name, notifyEmail, emailNotifyOff FROM users WHERE id IN (' + placeholders + ')');
+  await ensureNotifyPrefsColumn(env);
+  var stmt = env.DB.prepare('SELECT id, name, notifyEmail, emailNotifyOff, notifyPrefs FROM users WHERE id IN (' + placeholders + ')');
   var result;
   try {
     result = await stmt.bind.apply(stmt, ids).all();
   } catch (e) {
     return;
   }
-  /* メール通知を「受け取らない」にした人には送らない（パスワード設定の案内だけは必ず送る） */
-  var rows = (result.results || []).filter(function (r) { return r.notifyEmail && ((opts && opts.force) || !r.emailNotifyOff); });
+  var notifType = opts && opts.type;
+  /* メール通知を「受け取らない」にした人、この種類（opts.type）のメールだけ
+   * 個別にオフにした人には送らない（パスワード設定の案内等、typeを渡さない
+   * 呼び出しは項目ごとの設定の対象外＝従来通り必ず送る）。 */
+  var rows = (result.results || []).filter(function (r) {
+    if (!r.notifyEmail) return false;
+    if (!((opts && opts.force) || !r.emailNotifyOff)) return false;
+    if (notifType && !notifyPrefAllows(parseNotifyPrefs(r.notifyPrefs), notifType, 'email')) return false;
+    return true;
+  });
   if (!rows.length) return;
   await Promise.all(rows.map(function (u) {
     return sendGmailSmtp(env, { to: u.notifyEmail, subject: subject, text: bodyText }).catch(function (e) { /* 通知メールの送信失敗は本来の処理に影響させない */ });
@@ -1780,11 +1793,48 @@ var NOTIFICATION_TYPES_MAILED_HERE = {
 };
 var PORTAL_ORIGIN = 'https://eight-familia-portal.radixtestchime.workers.dev';
 
+/* 2026-12-20 「新着お知らせ」の全11種類。表示設定の「通知する項目」の
+ * 一覧・サーバー側のバリデーション（保存できる型を絞る）の両方で使う。
+ * ここに無い種類はnotifyPrefsを保存しても無視される（安全側）。 */
+var NOTIFICATION_TYPE_KEYS = [
+  'approval_pending', 'confirm_pending', 'workflow_confirmed', 'workflow_done',
+  'task_assigned', 'task_completed',
+  'poll_created', 'poll_cands_changed', 'poll_fixed', 'poll_due_soon',
+  'event_added'
+];
+/* users.notifyPrefs（JSON文字列）: { "<種類>": { "web": true/false, "email": true/false } }
+ * 保存されていない種類・値は、従来通りすべてON（web/emailともに受け取る）として扱う。 */
+function parseNotifyPrefs(raw) {
+  if (!raw) return {};
+  try {
+    var p = JSON.parse(raw);
+    return (p && typeof p === 'object') ? p : {};
+  } catch (e) { return {}; }
+}
+function notifyPrefAllows(prefsObj, type, channel) {
+  if (!prefsObj || !prefsObj[type]) return true;
+  var v = prefsObj[type][channel];
+  return v !== false;
+}
+
 async function createNotifications(env, userIds, type, title, body, url) {
   var ids = (userIds || []).filter(Boolean);
   if (!ids.length) return;
+  /* 項目ごとの「ウェブ内（ポータルの新着お知らせ）」設定で、本人がこの種類を
+   * 受け取らないよう選んでいれば、その人の分だけ記録自体を作らない。
+   * 取得に失敗した場合は安全側として全員分そのまま記録する。 */
+  var webIds = ids;
+  try {
+    await ensureNotifyPrefsColumn(env);
+    var npPlaceholders = ids.map(function () { return '?'; }).join(', ');
+    var npStmt = env.DB.prepare('SELECT id, notifyPrefs FROM users WHERE id IN (' + npPlaceholders + ')');
+    var npResult = await npStmt.bind.apply(npStmt, ids).all();
+    var prefsById = {};
+    (npResult.results || []).forEach(function (r) { prefsById[r.id] = parseNotifyPrefs(r.notifyPrefs); });
+    webIds = ids.filter(function (uid) { return notifyPrefAllows(prefsById[uid], type, 'web'); });
+  } catch (e) { /* 取得失敗時は安全側として全員分そのまま記録する */ }
   var now = new Date().toISOString();
-  await Promise.all(ids.map(function (uid) {
+  await Promise.all(webIds.map(function (uid) {
     return env.DB.prepare(
       'INSERT INTO notifications (id, userId, type, title, body, url, isRead, createdAt) VALUES (?, ?, ?, ?, ?, ?, 0, ?)'
     ).bind(crypto.randomUUID(), uid, type, title, body || '', url || '', now).run()
@@ -1793,7 +1843,8 @@ async function createNotifications(env, userIds, type, title, body, url) {
   if (NOTIFICATION_TYPES_MAILED_HERE[type]) {
     try {
       await sendNotificationEmails(env, ids, '【社内ポータル】' + title,
-        (body ? body + '\n\n' : '') + '社内ポータルでご確認ください。\n' + PORTAL_ORIGIN + (url || '/'));
+        (body ? body + '\n\n' : '') + '社内ポータルでご確認ください。\n' + PORTAL_ORIGIN + (url || '/'),
+        { type: type });
     } catch (e) { /* 通知メールの失敗は本来の処理に影響させない */ }
   }
 }
@@ -1849,6 +1900,19 @@ async function ensureHiddenLinksColumn(env) {
     try { await env.DB.prepare('SELECT hiddenQuickLinks FROM users LIMIT 1').first(); } catch (e3) { return; }
   }
   hiddenLinksColumnReady = true;
+}
+/* 2026-12-20 「新着お知らせ」の項目ごとに、メール・ポータル内（ウェブ）を
+ * それぞれ本人が受け取るかどうか選べるようにする設定（JSON文字列の列）。 */
+var notifyPrefsColumnReady = false;
+async function ensureNotifyPrefsColumn(env) {
+  if (notifyPrefsColumnReady) return;
+  try {
+    await env.DB.prepare('SELECT notifyPrefs FROM users LIMIT 1').first();
+  } catch (e) {
+    try { await env.DB.prepare('ALTER TABLE users ADD COLUMN notifyPrefs TEXT').run(); } catch (e2) { /* 同時に別の処理が足した等 */ }
+    try { await env.DB.prepare('SELECT notifyPrefs FROM users LIMIT 1').first(); } catch (e3) { return; }
+  }
+  notifyPrefsColumnReady = true;
 }
 async function ensureStepLogColumn(env) {
   if (stepLogColumnReady) return;
@@ -2075,7 +2139,8 @@ async function notifyConfirmers(env, ids, info, requestId, isReminder) {
       '【社内ポータル】' + (isReminder ? '確認のお願い（再送）' : '確認のお願い') + '：' + label,
       who + 'さんの「' + label + '」が最終承認されました。\n' +
       'あなたは確認者に入っています。内容を確かめて、社内ポータルの「申請一覧」→「未処理一覧」から「確認しました」を押してください。\n\n' +
-      'https://eight-familia-portal.radixtestchime.workers.dev/');
+      'https://eight-familia-portal.radixtestchime.workers.dev/',
+      { type: 'confirm_pending' });
   } catch (e) { /* 通知メールの失敗は処理に影響させない */ }
   try {
     await sendPushToUsers(env, ids, {
@@ -2375,8 +2440,9 @@ async function handleApi(pathname, request, env, authedUserId) {
     if (request.method === 'GET' && !id) {
       await ensureEmailNotifyColumn(env);
       await ensureHiddenLinksColumn(env);
+      await ensureNotifyPrefsColumn(env);
       var meRow = await env.DB.prepare(
-        'SELECT id, name, email, notifyEmail, emailNotifyOff, hiddenQuickLinks, department, role, title, kana, quickLinks, workflowLastSeenAt, themeAccent, themeBg, calendarColor, calendarWatchIds, calendarViewMode FROM users WHERE id = ?'
+        'SELECT id, name, email, notifyEmail, emailNotifyOff, notifyPrefs, hiddenQuickLinks, department, role, title, kana, quickLinks, workflowLastSeenAt, themeAccent, themeBg, calendarColor, calendarWatchIds, calendarViewMode FROM users WHERE id = ?'
       ).bind(authedUserId).first();
       if (!meRow) return json({ error: 'not_found' }, 404);
       return json(meRow);
@@ -2692,6 +2758,22 @@ async function handleApi(pathname, request, env, authedUserId) {
         hiddenArr = hiddenArr.filter(function (k) { return typeof k === 'string' && k.length <= 600; }).slice(0, 200);
         userData[field] = JSON.stringify(hiddenArr);
       }
+      if (field === 'notifyPrefs') {
+        /* 2026-12-20 「新着お知らせ」の項目ごとのメール／ウェブ内設定。
+         * 既知の種類（NOTIFICATION_TYPE_KEYS）・web/emailの真偽値のみを
+         * 保存し、それ以外は無視する（任意のキー・値が保存されるのを防ぐ）。 */
+        await ensureNotifyPrefsColumn(env);
+        var npRaw = {};
+        try { npRaw = JSON.parse(String(userData[field] || '{}')); } catch (e) { npRaw = {}; }
+        if (!npRaw || typeof npRaw !== 'object') npRaw = {};
+        var npClean = {};
+        NOTIFICATION_TYPE_KEYS.forEach(function (k) {
+          if (npRaw[k] && typeof npRaw[k] === 'object') {
+            npClean[k] = { web: npRaw[k].web !== false, email: npRaw[k].email !== false };
+          }
+        });
+        userData[field] = JSON.stringify(npClean);
+      }
       await env.DB.prepare('UPDATE users SET ' + field + ' = ? WHERE id = ?')
         .bind(userData[field], id).run();
       return json({ ok: true });
@@ -2859,7 +2941,7 @@ async function handleApi(pathname, request, env, authedUserId) {
           '社内ポータルの「申請一覧」からご確認いただけます。\n' +
           'https://eight-familia-portal.radixtestchime.workers.dev/';
         try {
-          await sendNotificationEmails(env, [actResult.completedApplicantId], doneSubject, doneBodyText);
+          await sendNotificationEmails(env, [actResult.completedApplicantId], doneSubject, doneBodyText, { type: 'workflow_done' });
         } catch (e) { /* 通知メールの失敗は承認処理に影響させない */ }
         try {
           await sendPushToUsers(env, [actResult.completedApplicantId], {
@@ -3136,7 +3218,8 @@ async function handleApi(pathname, request, env, authedUserId) {
             '【社内ポータル】タスク完了：' + taskDoneTitle,
             taskDoneActorName + 'さんが、あなたの依頼した「' + taskDoneTitle + '」を完了にしました。\n\n' +
             '社内ポータルの「タスク」からご確認いただけます。\n' +
-            'https://eight-familia-portal.radixtestchime.workers.dev/'
+            'https://eight-familia-portal.radixtestchime.workers.dev/',
+            { type: 'task_completed' }
           );
         } catch (e) { /* 通知メールの失敗はステータス変更に影響させない */ }
         try {
