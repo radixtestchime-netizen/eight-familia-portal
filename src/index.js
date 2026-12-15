@@ -16,7 +16,23 @@ const PROPERTY_FIELDS = [
 
 /* quickLinks: 「よく使うリンク」をユーザーごとに追加・削除できるようにするための項目。
  * {title, url}[] をJSON文字列として1列（TEXT）に保存する。 */
-const USER_EDITABLE_FIELDS = ['department', 'role', 'quickLinks', 'title', 'workflowLastSeenAt', 'themeAccent', 'themeBg', 'calendarColor', 'calendarWatchIds', 'calendarViewMode', 'notifyEmail'];
+/* 同僚がGoogle側で非公開にした予定の番号。見つけた時点ですぐ覚え、消さない。
+ * ポータル側を非公開にそろえる書き込みの前・失敗した時・書き込みと一覧の取得が重なった時でも、
+ * /api/portal-events が中身を返さないようにするための控え（同じ処理の器の中だけ）。
+ * ポータル側は一度非公開になると公開に戻さないので、消さなくても表示は食い違わない。 */
+const PRIVATE_GID_FALLBACK = new Set();
+/* 招待された人のGoogleにも同じ番号の予定があるので、「作った人」と番号の組で覚える */
+function rememberPrivateGids(creatorId, gids) {
+  (gids || []).forEach(function (g) { if (g && creatorId) PRIVATE_GID_FALLBACK.add(creatorId + '|' + g); });
+}
+function forgetPrivateGid(creatorId, gid) {
+  if (creatorId && gid) PRIVATE_GID_FALLBACK.delete(creatorId + '|' + gid);
+}
+function isRememberedPrivateGid(creatorId, gid) {
+  return !!gid && !!creatorId && PRIVATE_GID_FALLBACK.has(creatorId + '|' + gid);
+}
+
+const USER_EDITABLE_FIELDS = ['department', 'role', 'quickLinks', 'title', 'workflowLastSeenAt', 'themeAccent', 'themeBg', 'calendarColor', 'calendarWatchIds', 'calendarViewMode', 'notifyEmail', 'emailNotifyOff', 'hiddenQuickLinks'];
 
 const PROGRESS_FIELDS = [
   'propertyId', 'progressStatus', 'settlementDate', 'purchaseNo', 'roomNumber', 'companion', 'site', 'notes',
@@ -458,24 +474,45 @@ const GOOGLE_AUTH_ENDPOINT = 'https://accounts.google.com/o/oauth2/v2/auth';
 const GOOGLE_TOKEN_ENDPOINT = 'https://oauth2.googleapis.com/token';
 const GOOGLE_STATE_MAX_AGE_MS = 10 * 60 * 1000; // 10分（やり直し促進・CSRF対策）
 
+/* 連携アプリ（OAuthクライアント）は2つまで持てる。
+ *   1つ目：GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET（前から使っている物）
+ *   2つ目：GOOGLE_CLIENT_ID_2 / GOOGLE_CLIENT_SECRET_2（入っていれば、新しくつなぐ人はこちらを使う）
+ * 2つ目でつないだ人の refresh_token は先頭に "c2:" を付けて保存し、鍵の更新の時に
+ * 同じ連携アプリの鍵で更新する（1つ目でつないだ人は、つなぎ直さずにそのまま使える）。 */
+var GOOGLE_RT_PREFIX_2 = 'c2:';
+function googleClientFor(env, which) {
+  if (which === 2) return { which: 2, id: env.GOOGLE_CLIENT_ID_2, secret: env.GOOGLE_CLIENT_SECRET_2 };
+  return { which: 1, id: env.GOOGLE_CLIENT_ID, secret: env.GOOGLE_CLIENT_SECRET };
+}
+function googleClientForNewConnection(env) {
+  return (env.GOOGLE_CLIENT_ID_2 && env.GOOGLE_CLIENT_SECRET_2) ? googleClientFor(env, 2) : googleClientFor(env, 1);
+}
+function googleClientForRefreshToken(env, storedToken) {
+  var t = String(storedToken || '');
+  if (t.indexOf(GOOGLE_RT_PREFIX_2) === 0) return { client: googleClientFor(env, 2), token: t.slice(GOOGLE_RT_PREFIX_2.length) };
+  return { client: googleClientFor(env, 1), token: t };
+}
+
 function googleRedirectUri(request) {
   var url = new URL(request.url);
   return url.origin + '/api/auth/google/callback';
 }
 
 async function handleGoogleAuthStart(request, env, userId) {
-  if (!env.GOOGLE_CLIENT_ID) {
+  var startClient = googleClientForNewConnection(env);
+  if (!startClient.id) {
     return new Response(
       'Googleカレンダー連携が未設定です。管理者がGoogle Cloud ConsoleでOAuthクライアントを発行し、' +
       'GOOGLE_CLIENT_ID・GOOGLE_CLIENT_SECRETを設定する必要があります。',
       { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } }
     );
   }
-  var statePayload = userId + '|' + String(Date.now());
+  /* どちらの連携アプリで始めたかも state に入れて署名する（戻りで同じアプリの鍵を使うため） */
+  var statePayload = userId + '|' + String(Date.now()) + '|c' + startClient.which;
   var sig = await hmacSign(statePayload, env.SESSION_SECRET);
   var state = statePayload + '.' + sig;
   var params = new URLSearchParams({
-    client_id: env.GOOGLE_CLIENT_ID,
+    client_id: startClient.id,
     redirect_uri: googleRedirectUri(request),
     response_type: 'code',
     scope: GOOGLE_OAUTH_SCOPE,
@@ -493,7 +530,7 @@ async function handleGoogleAuthCallback(request, env) {
   var code = url.searchParams.get('code');
   var state = url.searchParams.get('state');
 
-  if (url.searchParams.get('error') || !code || !state || !env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) {
+  if (url.searchParams.get('error') || !code || !state) {
     return Response.redirect(portalUrl + '?google=error', 302);
   }
 
@@ -502,11 +539,13 @@ async function handleGoogleAuthCallback(request, env) {
   var statePayload = stateParts[0], stateSig = stateParts[1];
   var expectedSig = await hmacSign(statePayload, env.SESSION_SECRET);
   if (expectedSig !== stateSig) return Response.redirect(portalUrl + '?google=error', 302);
-  var sep = statePayload.lastIndexOf('|');
-  if (sep === -1) return Response.redirect(portalUrl + '?google=error', 302);
-  var userId = statePayload.slice(0, sep);
-  var ts = Number(statePayload.slice(sep + 1));
-  if (!userId || isNaN(ts) || (Date.now() - ts) > GOOGLE_STATE_MAX_AGE_MS) {
+  /* 形：userId|時刻|c1 または c2（前の形の userId|時刻 は1つ目の連携アプリ） */
+  var stateFields = statePayload.split('|');
+  if (stateFields.length !== 2 && stateFields.length !== 3) return Response.redirect(portalUrl + '?google=error', 302);
+  var userId = stateFields[0];
+  var ts = Number(stateFields[1]);
+  var cbClient = googleClientFor(env, stateFields[2] === 'c2' ? 2 : 1);
+  if (!userId || isNaN(ts) || (Date.now() - ts) > GOOGLE_STATE_MAX_AGE_MS || !cbClient.id || !cbClient.secret) {
     return Response.redirect(portalUrl + '?google=error', 302);
   }
 
@@ -517,8 +556,8 @@ async function handleGoogleAuthCallback(request, env) {
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
         code: code,
-        client_id: env.GOOGLE_CLIENT_ID,
-        client_secret: env.GOOGLE_CLIENT_SECRET,
+        client_id: cbClient.id,
+        client_secret: cbClient.secret,
         redirect_uri: googleRedirectUri(request),
         grant_type: 'authorization_code'
       }).toString()
@@ -549,7 +588,7 @@ async function handleGoogleAuthCallback(request, env) {
   if (tokenData.refresh_token) {
     await env.DB.prepare(
       'UPDATE users SET googleAccessToken = ?, googleRefreshToken = ?, googleTokenExpiry = ?, googleEmail = ?, googleConnectedAt = ? WHERE id = ?'
-    ).bind(tokenData.access_token, tokenData.refresh_token, expiry, googleEmail, now, userId).run();
+    ).bind(tokenData.access_token, (cbClient.which === 2 ? GOOGLE_RT_PREFIX_2 : '') + tokenData.refresh_token, expiry, googleEmail, now, userId).run();
   } else {
     await env.DB.prepare(
       'UPDATE users SET googleAccessToken = ?, googleTokenExpiry = ?, googleEmail = ?, googleConnectedAt = ? WHERE id = ?'
@@ -566,7 +605,8 @@ async function getValidGoogleAccessToken(env, user) {
   if (user.googleAccessToken && user.googleTokenExpiry && Number(user.googleTokenExpiry) > Date.now() + 60000) {
     return user.googleAccessToken;
   }
-  if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) return null;
+  var rtInfo = googleClientForRefreshToken(env, user.googleRefreshToken);
+  if (!rtInfo.client.id || !rtInfo.client.secret || !rtInfo.token) return null;
   /* res.json()の解析自体もtryの中に含める（コードレビュー「エラー処理」指摘：
    * 以前はfetch呼び出しだけがtryで囲われており、Googleから想定外の本文
    * （JSONでないエラーページ等）が返るとres.json()が外側で例外を投げ、
@@ -577,9 +617,9 @@ async function getValidGoogleAccessToken(env, user) {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
-        client_id: env.GOOGLE_CLIENT_ID,
-        client_secret: env.GOOGLE_CLIENT_SECRET,
-        refresh_token: user.googleRefreshToken,
+        client_id: rtInfo.client.id,
+        client_secret: rtInfo.client.secret,
+        refresh_token: rtInfo.token,
         grant_type: 'refresh_token'
       }).toString()
     });
@@ -915,7 +955,137 @@ function parsePortalEventRow(r) {
   out.allDay = !!r.allDay;
   out.isPrivate = !!r.isPrivate;
   out.googleSynced = !!r.googleEventId;
+  /* 施設の予約（facilityIdsJson）。列が無い古いDBや壊れたJSONは「施設なし」扱い。 */
+  var facIds;
+  try { facIds = JSON.parse(r.facilityIdsJson || '[]'); } catch (e) { facIds = []; }
+  out.facilityIds = Array.isArray(facIds) ? facIds.filter(function (f) { return typeof f === 'string' && f; }) : [];
+  delete out.facilityIdsJson;
   return out;
+}
+
+/* ---- 施設（会議室など）の予約 ----
+ * 本番のD1へこちらから表や列を足せないため、初めて使う時にWorker自身が足す
+ * （migration_052 と同じ中身。既にあれば何もしない。ensureStepLogColumn と同じ考え方）。 */
+var facilitySchemaReady = false;
+async function ensureFacilitySchema(env) {
+  if (facilitySchemaReady) return;
+  try {
+    await env.DB.prepare('CREATE TABLE IF NOT EXISTS facilities (id TEXT PRIMARY KEY, name TEXT NOT NULL, sortOrder INTEGER NOT NULL DEFAULT 0, createdAt TEXT)').run();
+  } catch (e) { /* 同時に別の処理が作った等 */ }
+  try {
+    await env.DB.prepare('SELECT facilityIdsJson FROM portal_events LIMIT 1').first();
+  } catch (e) {
+    try { await env.DB.prepare('ALTER TABLE portal_events ADD COLUMN facilityIdsJson TEXT').run(); } catch (e2) { /* 同時に別の処理が足した等 */ }
+  }
+  /* 2026-12-11 サイボウズと同じ施設（ソファ席・会議室）を、最初の1回だけ入れる（おでんの指示）。
+   * 印の行（app_flags）で1回きりにするので、管理者が後で消したり名前を変えたりしても戻らない。
+   * 同時に走っても INSERT OR IGNORE の changes で1つの処理だけが入れる。 */
+  try {
+    await env.DB.prepare('CREATE TABLE IF NOT EXISTS app_flags (key TEXT PRIMARY KEY, value TEXT)').run();
+    var seedNow = new Date().toISOString();
+    var seedFlag = await env.DB.prepare("INSERT OR IGNORE INTO app_flags (key, value) VALUES ('facility_seed_20261211', ?)").bind(seedNow).run();
+    if (seedFlag && seedFlag.meta && seedFlag.meta.changes === 1) {
+      var seedCount = await env.DB.prepare('SELECT COUNT(*) AS n FROM facilities').first();
+      var seedBase = (seedCount && seedCount.n) || 0;
+      var seedNames = ['ソファ席', '会議室'];
+      var seedStmts = [];
+      for (var si = 0; si < seedNames.length; si++) {
+        var dup = await env.DB.prepare('SELECT id FROM facilities WHERE name = ?').bind(seedNames[si]).first();
+        if (dup) continue;
+        seedStmts.push(env.DB.prepare('INSERT INTO facilities (id, name, sortOrder, createdAt) VALUES (?, ?, ?, ?)').bind(crypto.randomUUID(), seedNames[si], seedBase + si, seedNow));
+      }
+      if (seedStmts.length) await env.DB.batch(seedStmts);
+    }
+  } catch (e) { /* 入れられなくても施設の画面は動く（管理者が手で足せる） */ }
+  facilitySchemaReady = true;
+}
+
+async function listFacilities(env) {
+  var res = await env.DB.prepare('SELECT id, name, sortOrder, createdAt FROM facilities ORDER BY sortOrder, createdAt, name').all();
+  return res.results || [];
+}
+
+/* "HH:MM" → 分。読めなければ null。 */
+function hhmmToMinutes(t) {
+  var m = /^(\d{1,2}):(\d{2})/.exec(String(t || ''));
+  if (!m) return null;
+  return parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
+}
+
+/* 予定が一日のうちどこを使うか [開始分, 終了分)。終日・時刻なしは一日中。
+ * 終了が無い・開始以前なら開始の1時間後まで（日をまたぐ分は24:00で切る）。 */
+function portalEventMinuteRange(allDay, startTime, endTime) {
+  var s = allDay ? null : hhmmToMinutes(startTime);
+  if (s === null) return [0, 1440];
+  var e = hhmmToMinutes(endTime);
+  if (e === null || e <= s) e = Math.min(1440, s + 60);
+  return [s, e];
+}
+
+/* 同じ日・同じ施設・時間が重なる他の予定を探す。
+ * dates：保存しようとしている全日付、excludeIds：自分自身（編集中の予定）。
+ * 件名は見せてよい時だけ（非公開で関係者でなければ「予定あり」）。 */
+/* 2026-12-11 施設の重なりを、書き込みと同じ1つのSQLの中で確かめるための式（同時に2人が予約しても片方だけ通す）。
+ * D1は書き込みを1件ずつ順に処理するので、「重なる予定が無い時だけ INSERT／UPDATE する」1文にすれば、
+ * 確かめてから書くまでの間に他の予約が割り込めない。時刻の読み方は portalEventMinuteRange と同じ。 */
+function facilityMinuteSql(col) {
+  return "(CAST(substr(" + col + ", 1, instr(" + col + ", ':') - 1) AS INTEGER) * 60 + CAST(substr(" + col + ", instr(" + col + ", ':') + 1, 2) AS INTEGER))";
+}
+function facilityConflictExistsSql() {
+  var noStart = "(p.allDay = 1 OR instr(COALESCE(p.startTime, ''), ':') = 0)";
+  var st = "(CASE WHEN " + noStart + " THEN 0 ELSE " + facilityMinuteSql('p.startTime') + " END)";
+  var en = "(CASE WHEN " + noStart + " THEN 1440" +
+    " WHEN instr(COALESCE(p.endTime, ''), ':') = 0 OR " + facilityMinuteSql('p.endTime') + " <= " + facilityMinuteSql('p.startTime') +
+    " THEN MIN(1440, " + facilityMinuteSql('p.startTime') + " + 60) ELSE " + facilityMinuteSql('p.endTime') + " END)";
+  return "EXISTS (SELECT 1 FROM portal_events p, json_each(CASE WHEN json_valid(p.facilityIdsJson) THEN p.facilityIdsJson ELSE '[]' END) j" +
+    " WHERE p.eventDate = ? AND p.id != ? AND j.value IN (SELECT value FROM json_each(?)) AND " + st + " < ? AND ? < " + en + ")";
+}
+/* 上の式に渡す値（日付・自分のid・施設の並び・自分の開始分・自分の終了分） */
+function facilityConflictBinds(eventDate, selfId, facilityIds, allDay, startTime, endTime) {
+  var r = portalEventMinuteRange(allDay, startTime, endTime);
+  return [eventDate, selfId || '', JSON.stringify(facilityIds), r[1], r[0]];
+}
+async function findFacilityConflicts(env, opts) {
+  var facilityIds = opts.facilityIds || [];
+  if (!facilityIds.length || !opts.dates || !opts.dates.length) return [];
+  var sorted = opts.dates.slice().sort();
+  var res = await env.DB.prepare(
+    "SELECT * FROM portal_events WHERE eventDate >= ? AND eventDate <= ? AND facilityIdsJson IS NOT NULL AND facilityIdsJson != '[]' AND facilityIdsJson != ''"
+  ).bind(sorted[0], sorted[sorted.length - 1]).all();
+  var dateSet = {};
+  opts.dates.forEach(function (d) { dateSet[d] = true; });
+  var range = portalEventMinuteRange(opts.allDay, opts.startTime, opts.endTime);
+  var facs = await listFacilities(env);
+  var facName = {};
+  facs.forEach(function (f) { facName[f.id] = f.name; });
+  var out = [];
+  (res.results || []).map(parsePortalEventRow).forEach(function (ev) {
+    if (!dateSet[ev.eventDate]) return;
+    if ((opts.excludeIds || []).indexOf(ev.id) !== -1) return;
+    var r2 = portalEventMinuteRange(ev.allDay, ev.startTime, ev.endTime);
+    if (!(range[0] < r2[1] && r2[0] < range[1])) return;
+    var shared = ev.facilityIds.filter(function (f) { return facilityIds.indexOf(f) !== -1; });
+    if (!shared.length) return;
+    var involved = ev.creatorId === opts.viewerId || ev.participants.some(function (p) { return p.id === opts.viewerId; });
+    var hidden = !involved && (ev.isPrivate || isRememberedPrivateGid(ev.creatorId, ev.googleEventId));
+    shared.forEach(function (fid) {
+      out.push({
+        facilityId: fid, facilityName: facName[fid] || '', eventId: ev.id, eventDate: ev.eventDate,
+        allDay: ev.allDay || !ev.startTime, startTime: ev.allDay ? null : (ev.startTime || null), endTime: ev.allDay ? null : (ev.endTime || null),
+        creatorName: ev.creatorName || '', title: hidden ? '予定あり' : (ev.title || '')
+      });
+    });
+  });
+  return out.slice(0, 20);
+}
+
+/* 送られてきた施設IDのうち、実在する物だけを残す（重複も除く）。 */
+async function cleanFacilityIds(env, raw) {
+  if (!Array.isArray(raw) || !raw.length) return [];
+  var facs = await listFacilities(env);
+  var ok = {};
+  facs.forEach(function (f) { ok[f.id] = true; });
+  return raw.filter(function (f, i, arr) { return typeof f === 'string' && ok[f] && arr.indexOf(f) === i; });
 }
 
 async function lookupUserEmails(env, ids) {
@@ -959,6 +1129,9 @@ function portalEventToGoogleBody(ev, attendeeEmails) {
   if (attendeeEmails && attendeeEmails.length) {
     body.attendees = attendeeEmails.map(function (email) { return { email: email }; });
   }
+  /* Google側で非公開にした予定（ポータル側も非公開にそろえた予定）を直す時は、Google側も非公開のまま保つ。
+   * PUTで送るので、ここで指定しないとGoogle側の「非公開」が外れてしまう。 */
+  if (ev.isPrivate) body.visibility = 'private';
   return body;
 }
 
@@ -969,18 +1142,25 @@ async function syncPortalEventToGoogle(env, action, eventRow, attendeeEmails) {
   var creator = await env.DB.prepare(
     'SELECT id, googleAccessToken, googleRefreshToken, googleTokenExpiry FROM users WHERE id = ?'
   ).bind(eventRow.creatorId).first();
-  if (!creator || !creator.googleRefreshToken) return { synced: false, googleEventId: null };
+  if (!creator || !creator.googleRefreshToken) return { synced: false, googleEventId: null, reason: 'not_connected' };
   var accessToken = await getValidGoogleAccessToken(env, creator);
-  if (!accessToken) return { synced: false, googleEventId: null };
+  if (!accessToken) return { synced: false, googleEventId: null, reason: 'token_error' };
 
   if (action === 'delete') {
     if (!eventRow.googleEventId) return { synced: true, googleEventId: null };
+    /* 失敗してもポータル側の削除は続行するが、失敗したことは呼び出し側に返す
+     * （Googleに古い予定が残ったまま気づけない、を防ぐ）。もう無い予定(404/410)は成功扱い。 */
     try {
-      await fetch(
+      var delRes = await fetch(
         'https://www.googleapis.com/calendar/v3/calendars/primary/events/' + encodeURIComponent(eventRow.googleEventId) + '?sendUpdates=all',
         { method: 'DELETE', headers: { Authorization: 'Bearer ' + accessToken } }
       );
-    } catch (e) { /* ベストエフォート：失敗してもポータル側の削除は続行する */ }
+      if (!delRes.ok && delRes.status !== 404 && delRes.status !== 410) {
+        return { synced: false, googleEventId: eventRow.googleEventId, reason: 'failed' };
+      }
+    } catch (e) {
+      return { synced: false, googleEventId: eventRow.googleEventId, reason: 'failed' };
+    }
     return { synced: true, googleEventId: null };
   }
 
@@ -1000,12 +1180,12 @@ async function syncPortalEventToGoogle(env, action, eventRow, attendeeEmails) {
       body: JSON.stringify(body)
     });
   } catch (e) {
-    return { synced: false, googleEventId: eventRow.googleEventId || null };
+    return { synced: false, googleEventId: eventRow.googleEventId || null, reason: 'failed' };
   }
   if (!res.ok) {
     /* 書き込み権限不足（旧スコープのまま再連携していない）など。
      * ポータル内の予定はそのまま保持し、次回保存時に再度同期を試みる。 */
-    return { synced: false, googleEventId: eventRow.googleEventId || null };
+    return { synced: false, googleEventId: eventRow.googleEventId || null, reason: 'failed' };
   }
   var data = await res.json();
   return { synced: true, googleEventId: data.id || null };
@@ -1132,10 +1312,24 @@ async function updatePortalEvent(env, id, data, creatorId) {
   var setSql = setCols.map(function (c) { return c + ' = ?'; }).join(', ');
   var vals = [
     data.title || '', data.eventDate || '', data.allDay ? null : (data.startTime || null), data.allDay ? null : (data.endTime || null),
-    data.allDay ? 1 : 0, data.location || '', data.memo || '', data.isPrivate ? 1 : 0, data.tag || null, JSON.stringify(participants), now, id
+    data.allDay ? 1 : 0, data.location || '', data.memo || '', data.isPrivate ? 1 : 0, data.tag || null, JSON.stringify(participants), now
   ];
-  var stmt = env.DB.prepare('UPDATE portal_events SET ' + setSql + ' WHERE id = ?');
-  await stmt.bind.apply(stmt, vals).run();
+  /* 施設は、送られてきた時（確かめ済みの配列がある時）だけ書き換える。 */
+  if (Array.isArray(data.cleanFacilityIds)) {
+    setCols.push('facilityIdsJson');
+    vals.push(JSON.stringify(data.cleanFacilityIds));
+    setSql = setCols.map(function (c) { return c + ' = ?'; }).join(', ');
+  }
+  vals.push(id);
+  var whereSql = ' WHERE id = ?';
+  /* 施設を使う予定は、重なる予定が無い時だけ書く（同時の予約で2件とも通らないように） */
+  if (Array.isArray(data.facilityGuardIds) && data.facilityGuardIds.length) {
+    whereSql += ' AND NOT ' + facilityConflictExistsSql();
+    vals = vals.concat(facilityConflictBinds(data.eventDate || '', id, data.facilityGuardIds, !!data.allDay, data.startTime, data.endTime));
+  }
+  var stmt = env.DB.prepare('UPDATE portal_events SET ' + setSql + whereSql);
+  var updRes = await stmt.bind.apply(stmt, vals).run();
+  if (data.facilityGuardIds && updRes && updRes.meta && updRes.meta.changes === 0) return null;
   return now;
 }
 
@@ -1171,6 +1365,44 @@ async function lookupUserNames(env, ids) {
   return map;
 }
 
+function normalizeConfirmers(list, requestStatus) {
+  return (list || []).filter(function (c) { return c && c.id; }).map(function (c) {
+    var o = { id: c.id, name: c.name || '' };
+    o.comment = c.comment || '';
+    if (c.status) {
+      o.status = c.status;
+      o.at = c.at || null;
+    } else if (requestStatus === '承認済') {
+      o.status = '確認待ち';
+      o.at = null;
+      o.legacy = true;
+    } else {
+      o.status = null;
+      o.at = null;
+    }
+    return o;
+  });
+}
+
+/* 2026-12-11 「今この人が何をする番か」をサーバー側で1か所で決める（未処理一覧・件数・ボタンの元）。
+ *   審査中：承認者1／承認者2（自分の分が承認待ち）／最終承認者 の今の段
+ *   承認済：確認者のうち、自分の分がまだ「確認待ち」
+ *   それ以外（却下・取下げ・差し戻し）：なし
+ * 承認・確認の実際の操作は、それぞれの処理でもう一度同じ条件を確かめる。 */
+function workflowActionForUser(r, uid) {
+  if (!uid || !r) return null;
+  if (r.status === '審査中') {
+    if (r.currentStep === 'approver1' && r.approver1Id === uid) return 'approver1';
+    if (r.currentStep === 'approver2' && (r.approver2 || []).some(function (a) { return a && a.id === uid && a.status === '承認待ち'; })) return 'approver2';
+    if (r.currentStep === 'final' && r.finalApproverId === uid) return 'final';
+    return null;
+  }
+  if (r.status === '承認済') {
+    if ((r.confirmers || []).some(function (c) { return c && c.id === uid && c.status === '確認待ち'; })) return 'confirm';
+  }
+  return null;
+}
+
 function parseWorkflowRequestRow(r) {
   var approver2;
   try { approver2 = JSON.parse(r.approver2Json || '[]'); } catch (e) { approver2 = []; }
@@ -1183,6 +1415,9 @@ function parseWorkflowRequestRow(r) {
   var confirmers;
   try { confirmers = JSON.parse(r.confirmerJson || '[]'); } catch (e) { confirmers = []; }
   if (!Array.isArray(confirmers)) confirmers = [];
+  /* 2026-12-11 確認者にも「確認待ち→確認済」の段を設けた。それ以前に最終承認された申請の
+   * 確認者には状態が入っていないため、承認済なら「確認待ち」（legacy印つき）として返す。 */
+  confirmers = normalizeConfirmers(confirmers, r.status);
   /* 送信一覧・受信一覧それぞれで「削除」（自分の画面からだけ非表示）した
    * ユーザーIDの一覧。画面側はこの配列に自分のIDが含まれていれば、該当する
    * 一覧からその申請を除外して表示する。 */
@@ -1197,6 +1432,8 @@ function parseWorkflowRequestRow(r) {
   out.approver2 = approver2;
   out.fileNames = fileNames;
   out.confirmers = confirmers;
+  out.stepLog = parseStepLog(r.stepLogJson);
+  delete out.stepLogJson;
   out.hiddenFromSenderIds = hiddenFromSenderIds;
   out.hiddenFromReceiverIds = hiddenFromReceiverIds;
   return out;
@@ -1247,6 +1484,7 @@ async function insertTaskHistory(env, taskId, actorId, actorName, action, detail
 }
 
 async function insertWorkflowRequest(env, id, data, applicantId) {
+  await ensureStepLogColumn(env);
   var now = new Date().toISOString();
   var requestNo = await nextRequestNo(env);
   var approver2Ids = Array.isArray(data.approver2Ids) ? data.approver2Ids.filter(Boolean) : [];
@@ -1272,7 +1510,7 @@ async function insertWorkflowRequest(env, id, data, applicantId) {
     'approver1Id', 'approver1Name', 'approver1Status', 'approver1At',
     'approver2Json',
     'finalApproverId', 'finalApproverName', 'finalApproverStatus', 'finalApproverAt',
-    'confirmerJson',
+    'confirmerJson', 'stepLogJson',
     'currentStep', 'status', 'createdAt', 'updatedAt'
   ];
   var vals = [
@@ -1283,6 +1521,7 @@ async function insertWorkflowRequest(env, id, data, applicantId) {
     JSON.stringify(approver2),
     data.finalApproverId || null, namesById[data.finalApproverId] || '', '承認待ち', null,
     JSON.stringify(confirmers),
+    JSON.stringify([{ step: 'applicant', userId: applicantId, name: namesById[applicantId] || '', action: '申請', comment: '', at: now }]),
     insertCurrentStep, '審査中', now, now
   ];
   var placeholders = cols.map(function () { return '?'; }).join(', ');
@@ -1312,14 +1551,16 @@ async function sendApprovalRequestEmails(env, recipientUserIds, requestInfo) {
   var ids = (recipientUserIds || []).filter(Boolean);
   if (!ids.length) return;
   var placeholders = ids.map(function () { return '?'; }).join(', ');
-  var stmt = env.DB.prepare('SELECT id, name, notifyEmail FROM users WHERE id IN (' + placeholders + ')');
+  await ensureEmailNotifyColumn(env);
+  var stmt = env.DB.prepare('SELECT id, name, notifyEmail, emailNotifyOff FROM users WHERE id IN (' + placeholders + ')');
   var result;
   try {
     result = await stmt.bind.apply(stmt, ids).all();
   } catch (e) {
     return;
   }
-  var rows = (result.results || []).filter(function (r) { return r.notifyEmail; });
+  /* メール通知を「受け取らない」にした人には送らない（パスワード設定の案内だけは必ず送る） */
+  var rows = (result.results || []).filter(function (r) { return r.notifyEmail && (false || !r.emailNotifyOff); });
   if (!rows.length) return;
   var subject = '【社内ポータル】承認依頼：' + (requestInfo.title || requestInfo.workflowType || '新規申請');
   var bodyText =
@@ -1387,19 +1628,21 @@ async function sendPushToUsers(env, userIds, payload) {
 /* 汎用のメール通知送信（Resend）。sendApprovalRequestEmailsと同じ仕組みだが、
  * 件名・本文を呼び出し側で自由に指定できるようにしたもの（ワークフロー決済済み・
  * タスク完了など、承認依頼以外のメール通知にも使う）。 */
-async function sendNotificationEmails(env, recipientUserIds, subject, bodyText) {
+async function sendNotificationEmails(env, recipientUserIds, subject, bodyText, opts) {
   if (!env.RESEND_API_KEY || !env.RESEND_FROM_EMAIL) return;
   var ids = (recipientUserIds || []).filter(Boolean);
   if (!ids.length) return;
   var placeholders = ids.map(function () { return '?'; }).join(', ');
-  var stmt = env.DB.prepare('SELECT id, name, notifyEmail FROM users WHERE id IN (' + placeholders + ')');
+  await ensureEmailNotifyColumn(env);
+  var stmt = env.DB.prepare('SELECT id, name, notifyEmail, emailNotifyOff FROM users WHERE id IN (' + placeholders + ')');
   var result;
   try {
     result = await stmt.bind.apply(stmt, ids).all();
   } catch (e) {
     return;
   }
-  var rows = (result.results || []).filter(function (r) { return r.notifyEmail; });
+  /* メール通知を「受け取らない」にした人には送らない（パスワード設定の案内だけは必ず送る） */
+  var rows = (result.results || []).filter(function (r) { return r.notifyEmail && ((opts && opts.force) || !r.emailNotifyOff); });
   if (!rows.length) return;
   await Promise.all(rows.map(function (u) {
     return fetch('https://api.resend.com/emails', {
@@ -1427,6 +1670,18 @@ async function sendNotificationEmails(env, recipientUserIds, subject, bodyText) 
  *   task_assigned    : 自分にタスクが割り当てられたとき
  *   task_completed   : 自分が依頼したタスクが完了にされたとき
  * 1人分の作成に失敗しても他の人への作成やメール・プッシュ通知自体には影響させない。 */
+/* 2026-12-14 ポータルのお知らせと同じ内容をメールでも届ける。承認依頼・決済・確認のお願い・
+ * タスク完了は前から別の所でメールを送っているので、二重にならないようそれ以外の種類だけここで送る。 */
+var NOTIFICATION_TYPES_MAILED_HERE = {
+  workflow_confirmed: true,
+  task_assigned: true,
+  poll_created: true,
+  poll_cands_changed: true,
+  poll_fixed: true,
+  poll_due_soon: true
+};
+var PORTAL_ORIGIN = 'https://eight-familia-portal.radixtestchime.workers.dev';
+
 async function createNotifications(env, userIds, type, title, body, url) {
   var ids = (userIds || []).filter(Boolean);
   if (!ids.length) return;
@@ -1437,6 +1692,12 @@ async function createNotifications(env, userIds, type, title, body, url) {
     ).bind(crypto.randomUUID(), uid, type, title, body || '', url || '', now).run()
       .catch(function (e) { /* お知らせの記録失敗は本来の処理に影響させない */ });
   }));
+  if (NOTIFICATION_TYPES_MAILED_HERE[type]) {
+    try {
+      await sendNotificationEmails(env, ids, '【社内ポータル】' + title,
+        (body ? body + '\n\n' : '') + '社内ポータルでご確認ください。\n' + PORTAL_ORIGIN + (url || '/'));
+    } catch (e) { /* 通知メールの失敗は本来の処理に影響させない */ }
+  }
 }
 
 async function withdrawWorkflowRequest(env, id, userId) {
@@ -1447,17 +1708,96 @@ async function withdrawWorkflowRequest(env, id, userId) {
   if (row.applicantId !== userId) return { error: 'forbidden' };
   if (row.status !== '審査中') return { error: 'already_closed' };
   var now = new Date().toISOString();
-  await env.DB.prepare(
-    'UPDATE workflow_requests SET status = ?, currentStep = ?, updatedAt = ? WHERE id = ?'
-  ).bind('取下げ', 'withdrawn', now, id).run();
+  await ensureStepLogColumn(env);
+  /* 2026-12-11 読んだ後に承認が進んでいたら取下げない（承認の記録を消さない・承認済を取下げに変えない） */
+  var wdOk = await updateWorkflowIfUnchanged(env, row,
+    'status = ?, currentStep = ?, stepLogJson = ?, updatedAt = ?',
+    ['取下げ', 'withdrawn', stepLogWith(row, { step: 'applicant', userId: userId, name: row.applicantName || '', action: '取下げ', comment: '', at: now }), now]);
+  if (!wdOk) return { error: 'conflict' };
   return { ok: true };
 }
 
-async function actOnWorkflowRequest(env, id, userId, step, decision, reason) {
+/* 2026-12-11 進行状況の記録（サイボウズのワークフローの「経路」と同じく、だれが・いつ・
+ * 何をしたか・コメントを残す）。1件＝{ step, userId, name, action, comment, at }。
+ *   step   : applicant / approver1 / approver2 / final / confirm
+ *   action : 申請 / 再申請 / 取下げ / 承認 / 差し戻し / 却下 / 確認
+ * 本番のD1へこちらから列を足せないため、初めて使う時にWorker自身が列を足す
+ * （migration_051 と同じ中身。既にあれば何もしない）。 */
+var stepLogColumnReady = false;
+
+/* 2026-12-14 メール通知を本人が止められるようにする列（1＝メールを送らない・既定は送る）。
+ * D1をこちらから直接いじれないため、ワークフローの記録と同じく Worker が初回に列を足す。 */
+var emailNotifyColumnReady = false;
+async function ensureEmailNotifyColumn(env) {
+  if (emailNotifyColumnReady) return;
+  try {
+    await env.DB.prepare('SELECT emailNotifyOff FROM users LIMIT 1').first();
+  } catch (e) {
+    try { await env.DB.prepare('ALTER TABLE users ADD COLUMN emailNotifyOff INTEGER NOT NULL DEFAULT 0').run(); } catch (e2) { /* 同時に別の処理が足した等 */ }
+    /* 足せたかを確かめ直す。まだ無ければ「済み」にせず、次の呼び出しでもう一度足す */
+    try { await env.DB.prepare('SELECT emailNotifyOff FROM users LIMIT 1').first(); } catch (e3) { return; }
+  }
+  emailNotifyColumnReady = true;
+}
+/* 2026-12-15 よく使うリンクのうち、本人が隠したリンクの印（JSON文字列の配列）。
+ * 全員共通・ファミライフのリンクを、本人の画面だけで出す／隠すを選べるようにする。 */
+var hiddenLinksColumnReady = false;
+async function ensureHiddenLinksColumn(env) {
+  if (hiddenLinksColumnReady) return;
+  try {
+    await env.DB.prepare('SELECT hiddenQuickLinks FROM users LIMIT 1').first();
+  } catch (e) {
+    try { await env.DB.prepare('ALTER TABLE users ADD COLUMN hiddenQuickLinks TEXT').run(); } catch (e2) { /* 同時に別の処理が足した等 */ }
+    try { await env.DB.prepare('SELECT hiddenQuickLinks FROM users LIMIT 1').first(); } catch (e3) { return; }
+  }
+  hiddenLinksColumnReady = true;
+}
+async function ensureStepLogColumn(env) {
+  if (stepLogColumnReady) return;
+  try {
+    await env.DB.prepare('SELECT stepLogJson FROM workflow_requests LIMIT 1').first();
+  } catch (e) {
+    try { await env.DB.prepare('ALTER TABLE workflow_requests ADD COLUMN stepLogJson TEXT').run(); } catch (e2) { /* 同時に別の処理が足した等 */ }
+  }
+  stepLogColumnReady = true;
+}
+
+function parseStepLog(raw) {
+  var l;
+  try { l = JSON.parse(raw || '[]'); } catch (e) { l = []; }
+  return Array.isArray(l) ? l : [];
+}
+
+function cleanWorkflowComment(c) {
+  return typeof c === 'string' ? c.trim().slice(0, 1000) : '';
+}
+
+function stepLogWith(row, ev) {
+  var l = parseStepLog(row.stepLogJson);
+  l.push(ev);
+  return JSON.stringify(l);
+}
+
+/* 承認・差し戻し・却下の書き込み。読んだ時から申請が変わっていない時だけ書く
+ * （同じボタンの2回押しや、別の人の操作と重なった時に、後から来た方を止める）。 */
+async function updateWorkflowIfUnchanged(env, row, setSql, values) {
+  var stmt = env.DB.prepare('UPDATE workflow_requests SET ' + setSql + ' WHERE id = ? AND updatedAt IS ?');
+  var res = await stmt.bind.apply(stmt, values.concat([row.id, row.updatedAt])).run();
+  return !(res && res.meta && res.meta.changes === 0);
+}
+
+async function actOnWorkflowRequest(env, id, userId, step, decision, reason, comment) {
+  await ensureStepLogColumn(env);
   var row = await env.DB.prepare('SELECT * FROM workflow_requests WHERE id = ?').bind(id).first();
   if (!row) return { error: 'not_found' };
   if (row.status !== '審査中') return { error: 'already_closed' };
   var now = new Date().toISOString();
+  var note = cleanWorkflowComment(decision === 'return' ? (reason || comment) : comment);
+  var info = { title: row.title, workflowType: row.workflowType, applicantName: row.applicantName };
+  var actionLabel = decision === 'reject' ? '却下' : (decision === 'return' ? '差し戻し' : '承認');
+  function logFor(stepName, name) {
+    return stepLogWith(row, { step: stepName, userId: userId, name: name || '', action: actionLabel, comment: note, at: now });
+  }
 
   if (step === 'approver1') {
     if (row.currentStep !== 'approver1') return { error: 'wrong_step' };
@@ -1465,27 +1805,29 @@ async function actOnWorkflowRequest(env, id, userId, step, decision, reason) {
     var approver2ForStep1 = [];
     try { approver2ForStep1 = JSON.parse(row.approver2Json || '[]'); } catch (e) { approver2ForStep1 = []; }
     if (!Array.isArray(approver2ForStep1)) approver2ForStep1 = [];
+    var log1 = logFor('approver1', row.approver1Name);
+    var ok1;
     if (decision === 'reject') {
-      await env.DB.prepare(
-        'UPDATE workflow_requests SET approver1Status = ?, approver1At = ?, status = ?, currentStep = ?, updatedAt = ? WHERE id = ?'
-      ).bind('却下', now, '却下', 'rejected', now, id).run();
+      ok1 = await updateWorkflowIfUnchanged(env, row,
+        'approver1Status = ?, approver1At = ?, status = ?, currentStep = ?, stepLogJson = ?, updatedAt = ?',
+        ['却下', now, '却下', 'rejected', log1, now]);
     } else if (decision === 'return') {
-      await env.DB.prepare(
-        'UPDATE workflow_requests SET approver1Status = ?, approver1At = ?, status = ?, currentStep = ?, returnReason = ?, updatedAt = ? WHERE id = ?'
-      ).bind('差し戻し', now, '差し戻し', 'returned', reason || null, now, id).run();
+      ok1 = await updateWorkflowIfUnchanged(env, row,
+        'approver1Status = ?, approver1At = ?, status = ?, currentStep = ?, returnReason = ?, stepLogJson = ?, updatedAt = ?',
+        ['差し戻し', now, '差し戻し', 'returned', note || null, log1, now]);
     } else {
       var nextStep1 = approver2ForStep1.length ? 'approver2' : 'final';
-      await env.DB.prepare(
-        'UPDATE workflow_requests SET approver1Status = ?, approver1At = ?, currentStep = ?, updatedAt = ? WHERE id = ?'
-      ).bind('承認済', now, nextStep1, now, id).run();
+      ok1 = await updateWorkflowIfUnchanged(env, row,
+        'approver1Status = ?, approver1At = ?, currentStep = ?, stepLogJson = ?, updatedAt = ?',
+        ['承認済', now, nextStep1, log1, now]);
+      if (!ok1) return { error: 'conflict' };
       var nextRecipientIds1 = nextStep1 === 'approver2'
         ? approver2ForStep1.map(function (x) { return x.id; }).filter(Boolean)
         : (row.finalApproverId ? [row.finalApproverId] : []);
-      if (nextRecipientIds1.length) {
-        return { ok: true, nextRecipientIds: nextRecipientIds1, requestInfo: { title: row.title, workflowType: row.workflowType, applicantName: row.applicantName } };
-      }
+      if (nextRecipientIds1.length) return { ok: true, nextRecipientIds: nextRecipientIds1, requestInfo: info };
+      return { ok: true };
     }
-    return { ok: true };
+    return ok1 ? { ok: true } : { error: 'conflict' };
   }
 
   if (step === 'approver2') {
@@ -1498,66 +1840,160 @@ async function actOnWorkflowRequest(env, id, userId, step, decision, reason) {
       if (list[i].id === userId && list[i].status === '承認待ち') { idx = i; break; }
     }
     if (idx === -1) return { error: 'not_your_turn' };
+    list[idx].at = now;
+    list[idx].comment = note;
+    var log2 = logFor('approver2', list[idx].name);
+    var ok2;
     if (decision === 'reject') {
       list[idx].status = '却下';
-      list[idx].at = now;
-      await env.DB.prepare(
-        'UPDATE workflow_requests SET approver2Json = ?, status = ?, currentStep = ?, updatedAt = ? WHERE id = ?'
-      ).bind(JSON.stringify(list), '却下', 'rejected', now, id).run();
+      ok2 = await updateWorkflowIfUnchanged(env, row,
+        'approver2Json = ?, status = ?, currentStep = ?, stepLogJson = ?, updatedAt = ?',
+        [JSON.stringify(list), '却下', 'rejected', log2, now]);
     } else if (decision === 'return') {
       list[idx].status = '差し戻し';
-      list[idx].at = now;
-      await env.DB.prepare(
-        'UPDATE workflow_requests SET approver2Json = ?, status = ?, currentStep = ?, returnReason = ?, updatedAt = ? WHERE id = ?'
-      ).bind(JSON.stringify(list), '差し戻し', 'returned', reason || null, now, id).run();
+      ok2 = await updateWorkflowIfUnchanged(env, row,
+        'approver2Json = ?, status = ?, currentStep = ?, returnReason = ?, stepLogJson = ?, updatedAt = ?',
+        [JSON.stringify(list), '差し戻し', 'returned', note || null, log2, now]);
     } else {
       list[idx].status = '承認済';
-      list[idx].at = now;
       var allApproved = list.every(function (x) { return x.status === '承認済'; });
       var newStep = allApproved ? 'final' : 'approver2';
-      await env.DB.prepare(
-        'UPDATE workflow_requests SET approver2Json = ?, currentStep = ?, updatedAt = ? WHERE id = ?'
-      ).bind(JSON.stringify(list), newStep, now, id).run();
-      if (newStep === 'final' && row.finalApproverId) {
-        return { ok: true, nextRecipientIds: [row.finalApproverId], requestInfo: { title: row.title, workflowType: row.workflowType, applicantName: row.applicantName } };
-      }
+      ok2 = await updateWorkflowIfUnchanged(env, row,
+        'approver2Json = ?, currentStep = ?, stepLogJson = ?, updatedAt = ?',
+        [JSON.stringify(list), newStep, log2, now]);
+      if (!ok2) return { error: 'conflict' };
+      if (newStep === 'final' && row.finalApproverId) return { ok: true, nextRecipientIds: [row.finalApproverId], requestInfo: info };
+      return { ok: true };
     }
-    return { ok: true };
+    return ok2 ? { ok: true } : { error: 'conflict' };
   }
 
   if (step === 'final') {
     if (row.currentStep !== 'final') return { error: 'wrong_step' };
     if (row.finalApproverId !== userId) return { error: 'not_your_turn' };
+    var logF = logFor('final', row.finalApproverName);
     if (decision === 'reject') {
-      await env.DB.prepare(
-        'UPDATE workflow_requests SET finalApproverStatus = ?, finalApproverAt = ?, status = ?, currentStep = ?, updatedAt = ? WHERE id = ?'
-      ).bind('却下', now, '却下', 'rejected', now, id).run();
-    } else if (decision === 'return') {
-      await env.DB.prepare(
-        'UPDATE workflow_requests SET finalApproverStatus = ?, finalApproverAt = ?, status = ?, currentStep = ?, returnReason = ?, updatedAt = ? WHERE id = ?'
-      ).bind('差し戻し', now, '差し戻し', 'returned', reason || null, now, id).run();
-    } else {
-      await env.DB.prepare(
-        'UPDATE workflow_requests SET finalApproverStatus = ?, finalApproverAt = ?, status = ?, currentStep = ?, updatedAt = ? WHERE id = ?'
-      ).bind('承認済', now, '承認済', 'done', now, id).run();
-      /* 最終決済が完了した時点で、申請者本人へ通知する（確認者がまだ確認していなくても、
-       * 決済フロー自体はここで完了済みのため通知してよい）。申請者自身が最終承認者を
-       * 兼ねているケース（自分で自分の申請を決済した場合）は通知不要。 */
-      if (row.applicantId && row.applicantId !== userId) {
-        return {
-          ok: true,
-          completedApplicantId: row.applicantId,
-          requestInfo: { title: row.title, workflowType: row.workflowType, applicantName: row.applicantName }
-        };
-      }
+      var okR = await updateWorkflowIfUnchanged(env, row,
+        'finalApproverStatus = ?, finalApproverAt = ?, status = ?, currentStep = ?, stepLogJson = ?, updatedAt = ?',
+        ['却下', now, '却下', 'rejected', logF, now]);
+      return okR ? { ok: true } : { error: 'conflict' };
     }
-    return { ok: true };
+    if (decision === 'return') {
+      var okT = await updateWorkflowIfUnchanged(env, row,
+        'finalApproverStatus = ?, finalApproverAt = ?, status = ?, currentStep = ?, returnReason = ?, stepLogJson = ?, updatedAt = ?',
+        ['差し戻し', now, '差し戻し', 'returned', note || null, logF, now]);
+      return okT ? { ok: true } : { error: 'conflict' };
+    }
+    /* 最終承認と同時に、確認者を「確認待ち」にする（最終承認者本人が確認者にも
+     * 入っている場合は、その人の分は確認済とする）。確認者へはここで知らせる。 */
+    var finConfirmersRaw;
+    try { finConfirmersRaw = JSON.parse(row.confirmerJson || '[]'); } catch (e) { finConfirmersRaw = []; }
+    if (!Array.isArray(finConfirmersRaw)) finConfirmersRaw = [];
+    var finConfirmers = finConfirmersRaw.filter(function (c) { return c && c.id; }).map(function (c) {
+      var self = c.id === userId;
+      return { id: c.id, name: c.name || '', status: self ? '確認済' : '確認待ち', at: self ? now : null, comment: '' };
+    });
+    var finLog = parseStepLog(logF);
+    finConfirmers.forEach(function (c) {
+      if (c.status === '確認済') finLog.push({ step: 'confirm', userId: c.id, name: c.name, action: '確認', comment: '', at: now });
+    });
+    var okA = await updateWorkflowIfUnchanged(env, row,
+      'finalApproverStatus = ?, finalApproverAt = ?, status = ?, currentStep = ?, confirmerJson = ?, stepLogJson = ?, updatedAt = ?',
+      ['承認済', now, '承認済', 'done', JSON.stringify(finConfirmers), JSON.stringify(finLog), now]);
+    if (!okA) return { error: 'conflict' };
+    var finResult = {
+      ok: true,
+      requestInfo: info,
+      confirmerNotifyIds: finConfirmers.filter(function (c) { return c.status === '確認待ち'; }).map(function (c) { return c.id; })
+    };
+    /* 最終決済が完了した時点で、申請者本人へ通知する（申請者自身が最終承認者を兼ねる時は不要）。 */
+    if (row.applicantId && row.applicantId !== userId) finResult.completedApplicantId = row.applicantId;
+    return finResult;
   }
 
   return { error: 'invalid_step' };
 }
 
+/* 2026-12-11 確認者が「確認しました」を押す。承認済の申請だけ。自分の分だけ確認済にする。
+ * 確認者の欄はJSONで持っているため、同時に2人が押しても消し合わないよう、
+ * 読んだ時と同じ中身の時だけ書き込み、違っていたら読み直してやり直す。 */
+async function confirmWorkflowRequest(env, id, userId, comment) {
+  await ensureStepLogColumn(env);
+  var note = cleanWorkflowComment(comment);
+  for (var attempt = 0; attempt < 3; attempt++) {
+    var row = await env.DB.prepare('SELECT * FROM workflow_requests WHERE id = ?').bind(id).first();
+    if (!row) return { error: 'not_found' };
+    if (row.status !== '承認済') return { error: 'not_approved' };
+    var raw;
+    try { raw = JSON.parse(row.confirmerJson || '[]'); } catch (e) { raw = []; }
+    if (!Array.isArray(raw)) raw = [];
+    var list = normalizeConfirmers(raw, row.status).map(function (c) {
+      return { id: c.id, name: c.name, status: c.status, at: c.at, comment: c.comment || '' };
+    });
+    var mine = list.filter(function (c) { return c.id === userId; })[0];
+    if (!mine) return { error: 'forbidden' };
+    if (mine.status === '確認済') return { ok: true, already: true };
+    var now = new Date().toISOString();
+    mine.status = '確認済';
+    mine.at = now;
+    mine.comment = note;
+    var cfLog = stepLogWith(row, { step: 'confirm', userId: userId, name: mine.name, action: '確認', comment: note, at: now });
+    var upd = await env.DB.prepare(
+      'UPDATE workflow_requests SET confirmerJson = ?, stepLogJson = ?, updatedAt = ? WHERE id = ? AND confirmerJson IS ? AND stepLogJson IS ?'
+    ).bind(JSON.stringify(list), cfLog, now, id, row.confirmerJson, row.stepLogJson === undefined ? null : row.stepLogJson).run();
+    if (upd && upd.meta && upd.meta.changes === 0) continue;
+    return {
+      ok: true,
+      applicantId: (row.applicantId && row.applicantId !== userId) ? row.applicantId : null,
+      confirmerName: mine.name,
+      allConfirmed: list.every(function (c) { return c.status === '確認済'; }),
+      requestInfo: { title: row.title, workflowType: row.workflowType, applicantName: row.applicantName }
+    };
+  }
+  return { error: 'conflict' };
+}
+
+/* 2026-12-11 まだ確認していない確認者へ知らせ直す（承認済の申請だけ）。
+ * 申請者・承認者・最終承認者・管理者が押せる。 */
+async function confirmerReminderTargets(env, id, userId) {
+  var row = await env.DB.prepare('SELECT * FROM workflow_requests WHERE id = ?').bind(id).first();
+  if (!row) return { error: 'not_found' };
+  if (row.status !== '承認済') return { error: 'not_approved' };
+  var r = parseWorkflowRequestRow(row);
+  var involved = r.applicantId === userId || r.approver1Id === userId || r.finalApproverId === userId ||
+    (r.approver2 || []).some(function (a) { return a && a.id === userId; });
+  if (!involved && !(await isAdminUser(env, userId))) return { error: 'forbidden' };
+  var ids = (r.confirmers || []).filter(function (c) { return c.status === '確認待ち'; }).map(function (c) { return c.id; });
+  return { ok: true, ids: ids, requestInfo: { title: row.title, workflowType: row.workflowType, applicantName: row.applicantName } };
+}
+
+async function notifyConfirmers(env, ids, info, requestId, isReminder) {
+  if (!ids || !ids.length) return;
+  var label = info.title || info.workflowType || '申請';
+  var who = info.applicantName || '申請者';
+  var url = '/?openWorkflow=' + encodeURIComponent(requestId);
+  try {
+    await sendNotificationEmails(env, ids,
+      '【社内ポータル】' + (isReminder ? '確認のお願い（再送）' : '確認のお願い') + '：' + label,
+      who + 'さんの「' + label + '」が最終承認されました。\n' +
+      'あなたは確認者に入っています。内容を確かめて、社内ポータルの「申請一覧」→「未処理一覧」から「確認しました」を押してください。\n\n' +
+      'https://eight-familia-portal.radixtestchime.workers.dev/');
+  } catch (e) { /* 通知メールの失敗は処理に影響させない */ }
+  try {
+    await sendPushToUsers(env, ids, {
+      title: '確認をお願いします',
+      body: who + 'さんの「' + label + '」が承認されました。確認者として確認してください。',
+      url: url
+    });
+  } catch (e) { /* プッシュ通知の失敗は処理に影響させない */ }
+  try {
+    await createNotifications(env, ids, 'confirm_pending', 'ワークフローの確認があります',
+      who + 'さんの「' + label + '」（承認済）', url);
+  } catch (e) { /* お知らせ記録の失敗は処理に影響させない */ }
+}
+
 async function resubmitWorkflowRequest(env, id, userId, data) {
+  await ensureStepLogColumn(env);
   /* 差し戻された申請を、申請者が内容を確認・修正のうえ再申請する。
    * 承認ルート（承認者1・承認者2・最終承認者・確認者）は変更せず、
    * 各ステップの承認状況だけを「承認待ち」にリセットして審査を最初からやり直す。 */
@@ -1584,15 +2020,19 @@ async function resubmitWorkflowRequest(env, id, userId, data) {
     if (!Array.isArray(fileNames)) fileNames = [];
   }
 
-  await env.DB.prepare(
+  var resubRes = await env.DB.prepare(
     'UPDATE workflow_requests SET title = ?, content = ?, fileNames = ?, ' +
     'approver1Status = ?, approver1At = ?, approver2Json = ?, finalApproverStatus = ?, finalApproverAt = ?, ' +
-    'returnReason = ?, status = ?, currentStep = ?, updatedAt = ? WHERE id = ?'
+    'returnReason = ?, status = ?, currentStep = ?, stepLogJson = ?, updatedAt = ? WHERE id = ? AND updatedAt IS ?'
   ).bind(
     title, content, JSON.stringify(fileNames),
     newApprover1Status, null, JSON.stringify(approver2), '承認待ち', null,
-    null, '審査中', nextStep, now, id
+    null, '審査中', nextStep,
+    stepLogWith(row, { step: 'applicant', userId: userId, name: row.applicantName || '', action: '再申請', comment: '', at: now }),
+    now, id, row.updatedAt
   ).run();
+  /* 2026-12-11 読んだ後に別の操作が入っていたら再申請しない（記録を消さない） */
+  if (resubRes && resubRes.meta && resubRes.meta.changes === 0) return { error: 'conflict' };
   return { ok: true };
 }
 
@@ -1612,8 +2052,12 @@ async function setWorkflowRequestHidden(env, id, userId, list, hidden) {
     var approver2 = [];
     try { approver2 = JSON.parse(row.approver2Json || '[]'); } catch (e) { approver2 = []; }
     if (!Array.isArray(approver2)) approver2 = [];
+    var receiverConfirmers = [];
+    try { receiverConfirmers = JSON.parse(row.confirmerJson || '[]'); } catch (e) { receiverConfirmers = []; }
+    if (!Array.isArray(receiverConfirmers)) receiverConfirmers = [];
     var isInvolved = row.approver1Id === userId || row.finalApproverId === userId ||
-      approver2.some(function (a) { return a.id === userId; });
+      approver2.some(function (a) { return a.id === userId; }) ||
+      receiverConfirmers.some(function (c) { return c && c.id === userId; });
     if (!isInvolved) return { error: 'forbidden' };
     col = 'hiddenFromReceiverJson';
   } else {
@@ -1641,6 +2085,26 @@ async function setWorkflowRequestHidden(env, id, userId, list, hidden) {
 
 var POLL_DATE_VOTE_VALUES = ['o', 's', 'x'];
 var POLL_ATTEND_VALUES = ['yes', 'maybe', 'no'];
+
+/* 候補の文字（例「12/15（火） 9:00〜10:00」「14時〜」）から開始・終了の時刻を読む。
+ * 時刻が無ければ null（従来どおり終日の予定にする）。 */
+function parsePollCandTimeRange(label) {
+  var s = String(label || '').replace(/[０-９]/g, function (ch) { return String.fromCharCode(ch.charCodeAt(0) - 0xFEE0); }).replace(/：/g, ':');
+  s = s.replace(/^\s*(?:\d{4}[\/\-年.])?\s*\d{1,2}[\/\-月.]\d{1,2}日?/, '');
+  var re = /(午前|午後|AM|PM|am|pm)?\s*(\d{1,2})(?::(\d{2})|時(?:(\d{1,2})分?|半)?)/g;
+  var times = [], m, pm = false;
+  while ((m = re.exec(s)) && times.length < 2) {
+    if (m[1]) pm = /午後|PM|pm/.test(m[1]);
+    var h = parseInt(m[2], 10);
+    if (pm && h < 12) h += 12;
+    var mi = m[3] != null ? parseInt(m[3], 10) : (m[4] != null ? parseInt(m[4], 10) : (/半$/.test(m[0]) ? 30 : 0));
+    if (h > 23 || mi > 59) continue;
+    times.push((h < 10 ? '0' : '') + h + ':' + (mi < 10 ? '0' : '') + mi);
+  }
+  if (!times.length) return null;
+  /* 終わりが始まりより前・同じ（例 10:00〜9:00）は、勝手に直さず「読めない」として返す */
+  return { startTime: times[0], endTime: times[1] || null, bad: !!(times[1] && times[1] <= times[0]) };
+}
 
 function cleanPollCandsInput(raw) {
   var arr = Array.isArray(raw) ? raw : [];
@@ -1692,11 +2156,74 @@ async function loadPollDetail(env, pollId) {
 }
 
 /* 締切日(dueDate)を過ぎている場合も、管理画面の「受付を締め切る」(closed列)と
- * 同様に回答を受け付けない状態として扱う（日付のみの比較のため、当日中は回答可）。 */
+ * 同様に回答を受け付けない状態として扱う（日付のみの比較のため、当日中は回答可）。
+ * 「今日」は日本時間で数える（世界時で数えると、締切の翌日0〜9時も回答できてしまう）。 */
+function jstTodayYmd() {
+  return new Date(Date.now() + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
 function isPollDuePassed(poll) {
   if (!poll.dueDate) return false;
-  var today = new Date().toISOString().slice(0, 10);
-  return today > poll.dueDate;
+  return jstTodayYmd() > poll.dueDate;
+}
+function isPollClosedNow(poll) {
+  return !!poll.closed || isPollDuePassed(poll);
+}
+
+/* Googleに予定があったのに消せなかった（失敗・未連携・鍵切れ）か。もともとGoogleに無い予定は対象外。 */
+function googleDeleteLeftOver(row, res) {
+  return !!(row && row.googleEventId) && !(res && res.synced);
+}
+
+/* 日程アンケートで決めた予定に入れる人：今の「答える人」のうち、参加と答え（参加を聞く時）、
+ * 決めた枠に×を付けていない人。作る人は必ず入れる。 */
+async function computePollFixParticipants(env, pollRow, candId) {
+  var answersResult = await env.DB.prepare(
+    'SELECT pa.userId AS userId, pa.attend AS attend, pa.dates AS dates FROM poll_answers pa JOIN poll_members pm ON pm.pollId = pa.pollId AND pm.userId = pa.userId WHERE pa.pollId = ?'
+  ).bind(pollRow.id).all();
+  var ids = (answersResult.results || []).filter(function (r) {
+    if (pollRow.askAttend && r.attend !== 'yes') return false;
+    var dv = null;
+    try { dv = (JSON.parse(r.dates || '{}') || {})[candId]; } catch (e) { dv = null; }
+    return dv !== 'x';
+  }).map(function (r) { return r.userId; });
+  if (ids.indexOf(pollRow.creatorId) === -1) ids.push(pollRow.creatorId);
+  var uniqueIds = ids.filter(function (v, i, arr) { return arr.indexOf(v) === i; });
+  var namesById = await lookupUserNames(env, uniqueIds);
+  return {
+    ids: uniqueIds,
+    namesById: namesById,
+    participants: uniqueIds.map(function (pid) { return { id: pid, name: namesById[pid] || '' }; })
+  };
+}
+
+/* 決めた後に回答（参加・○△×）が変わったら、決めた予定の参加者とGoogleの招待を合わせ直す。
+ * 戻り値の googleSync：'none'（Google連動なし・変化なし）/'ok'/'not_connected'/'token_error'/'failed' */
+async function refreshPollFixedEventParticipants(env, pollRow) {
+  if (!pollRow.fixedCandId || !pollRow.fixedEventId) return { updated: false, googleSync: 'none' };
+  var evRow = await env.DB.prepare('SELECT * FROM portal_events WHERE id = ?').bind(pollRow.fixedEventId).first();
+  if (!evRow) return { updated: false, googleSync: 'none' };
+  var calc = await computePollFixParticipants(env, pollRow, pollRow.fixedCandId);
+  var oldIds = [];
+  try { oldIds = (JSON.parse(evRow.participantsJson || '[]') || []).map(function (p) { return p && p.id; }).filter(Boolean); } catch (e) { oldIds = []; }
+  var same = oldIds.length === calc.ids.length && calc.ids.every(function (pid) { return oldIds.indexOf(pid) !== -1; });
+  if (same) return { updated: false, googleSync: 'none' };
+  /* 先にGoogleへ反映し、うまくいった時（またはGoogleと連動していない・作った人が未連携の時）だけ
+   * ポータルの参加者を書き換える。途中で失敗したら何も書き換えない＝参加者が違うままなので、
+   * 次の回答・設定の保存でもう一度合わせ直しを試す。 */
+  var googleSync = 'none';
+  if (evRow.googleEventId) {
+    var syncRes;
+    try {
+      var emails = await lookupUserEmails(env, calc.ids.filter(function (pid) { return pid !== pollRow.creatorId; }));
+      syncRes = await syncPortalEventToGoogle(env, 'update', evRow, emails);
+    } catch (e) { syncRes = { synced: false, reason: 'failed' }; }
+    if (syncRes.synced) googleSync = 'ok';
+    else if (syncRes.reason === 'not_connected') googleSync = 'not_connected';
+    else return { updated: false, googleSync: syncRes.reason || 'failed' };
+  }
+  await env.DB.prepare('UPDATE portal_events SET participantsJson = ?, updatedAt = ? WHERE id = ?')
+    .bind(JSON.stringify(calc.participants), new Date().toISOString(), evRow.id).run();
+  return { updated: true, googleSync: googleSync };
 }
 
 async function canAccessPoll(env, poll, userId, isAdmin) {
@@ -1748,8 +2275,10 @@ async function handleApi(pathname, request, env, authedUserId) {
 
   if (resource === 'me') {
     if (request.method === 'GET' && !id) {
+      await ensureEmailNotifyColumn(env);
+      await ensureHiddenLinksColumn(env);
       var meRow = await env.DB.prepare(
-        'SELECT id, name, email, department, role, title, kana, quickLinks, workflowLastSeenAt, themeAccent, themeBg, calendarColor, calendarWatchIds, calendarViewMode FROM users WHERE id = ?'
+        'SELECT id, name, email, notifyEmail, emailNotifyOff, hiddenQuickLinks, department, role, title, kana, quickLinks, workflowLastSeenAt, themeAccent, themeBg, calendarColor, calendarWatchIds, calendarViewMode FROM users WHERE id = ?'
       ).bind(authedUserId).first();
       if (!meRow) return json({ error: 'not_found' }, 404);
       return json(meRow);
@@ -1758,6 +2287,17 @@ async function handleApi(pathname, request, env, authedUserId) {
   }
 
   if (resource === 'properties') {
+    /* 2026-12-11 管理者だけ削除できる（誤登録・試しの登録を消すため。おでんの合図）。
+     * ほかの記録から使われている時は消さずに 409（先にそちらを消す）。 */
+    if (request.method === 'DELETE' && id) {
+      if (!(await isAdminUser(env, authedUserId))) return json({ error: 'forbidden' }, 403);
+      var delRow_properties = await env.DB.prepare('SELECT id FROM properties WHERE id = ?').bind(id).first();
+      if (!delRow_properties) return json({ error: 'not_found' }, 404);
+      var used_progress_records = await env.DB.prepare('SELECT COUNT(*) AS n FROM progress_records WHERE propertyId = ?').bind(id).first();
+      if (used_progress_records && used_progress_records.n > 0) return json({ error: 'in_use', usedBy: '契約・審査進捗', count: used_progress_records.n }, 409);
+      await env.DB.prepare('DELETE FROM properties WHERE id = ?').bind(id).run();
+      return json({ ok: true });
+    }
     if (request.method === 'GET' && !id) {
       var listResult = await env.DB.prepare('SELECT * FROM properties').all();
       return json(listResult.results || []);
@@ -1779,12 +2319,30 @@ async function handleApi(pathname, request, env, authedUserId) {
   }
 
   if (resource === 'progress') {
+    /* 2026-12-11 管理者だけ削除できる（誤登録・試しの登録を消すため）。銀行の拡張の行も一緒に消す。 */
+    if (request.method === 'DELETE' && id) {
+      if (!(await isAdminUser(env, authedUserId))) return json({ error: 'forbidden' }, 403);
+      var delRow_progress = await env.DB.prepare('SELECT id FROM progress_records WHERE id = ?').bind(id).first();
+      if (!delRow_progress) return json({ error: 'not_found' }, 404);
+      await env.DB.batch([
+        env.DB.prepare('DELETE FROM progress_bank_ext WHERE id = ?').bind(id),
+        env.DB.prepare('DELETE FROM progress_records WHERE id = ?').bind(id)
+      ]);
+      return json({ ok: true });
+    }
     if (request.method === 'GET' && !id) {
-      var bankExtCols = BANK_EXT_FIELDS.map(function (f) { return 'pbe.' + f; }).join(', ');
-      var progressListResult = await env.DB.prepare(
-        'SELECT pr.*, ' + bankExtCols + ' FROM progress_records pr LEFT JOIN progress_bank_ext pbe ON pbe.id = pr.id'
-      ).all();
-      return json(progressListResult.results || []);
+      /* 2026-12-11 1つのSQLで両方の表の列を合わせて読むと、D1の「1回で返せる列の数」を超えて
+       * 「too many columns in result set」で500になっていた（本番の契約・審査進捗が開けなかった）。
+       * 2回に分けて読み、id で合わせる。結果の形は以前の LEFT JOIN と同じ（銀行の拡張が無い行はその列が null）。 */
+      var progressRows = (await env.DB.prepare('SELECT * FROM progress_records').all()).results || [];
+      var bankExtRows = (await env.DB.prepare('SELECT id, ' + BANK_EXT_FIELDS.join(', ') + ' FROM progress_bank_ext').all()).results || [];
+      var bankExtById = {};
+      bankExtRows.forEach(function (r) { bankExtById[r.id] = r; });
+      progressRows.forEach(function (row) {
+        var ext = bankExtById[row.id] || null;
+        BANK_EXT_FIELDS.forEach(function (f) { row[f] = ext ? ext[f] : null; });
+      });
+      return json(progressRows);
     }
     if (request.method === 'POST' && !id) {
       var progressCreateData;
@@ -1805,6 +2363,17 @@ async function handleApi(pathname, request, env, authedUserId) {
   }
 
   if (resource === 'properties2') {
+    /* 2026-12-11 管理者だけ削除できる（誤登録・試しの登録を消すため。おでんの合図）。
+     * ほかの記録から使われている時は消さずに 409（先にそちらを消す）。 */
+    if (request.method === 'DELETE' && id) {
+      if (!(await isAdminUser(env, authedUserId))) return json({ error: 'forbidden' }, 403);
+      var delRow_properties2 = await env.DB.prepare('SELECT id FROM properties2 WHERE id = ?').bind(id).first();
+      if (!delRow_properties2) return json({ error: 'not_found' }, 404);
+      var used_deals2 = await env.DB.prepare('SELECT COUNT(*) AS n FROM deals2 WHERE property2Id = ?').bind(id).first();
+      if (used_deals2 && used_deals2.n > 0) return json({ error: 'in_use', usedBy: '案件進捗', count: used_deals2.n }, 409);
+      await env.DB.prepare('DELETE FROM properties2 WHERE id = ?').bind(id).run();
+      return json({ ok: true });
+    }
     if (request.method === 'GET' && !id) {
       await autoAdvanceProperty2Statuses(env);
       var p2ListResult = await env.DB.prepare('SELECT * FROM properties2 ORDER BY propertyNo').all();
@@ -1909,6 +2478,15 @@ async function handleApi(pathname, request, env, authedUserId) {
   }
 
   if (resource === 'customers') {
+    /* 2026-12-11 管理者だけ削除できる（誤登録・試しの登録を消すため。おでんの合図）。
+     * ほかの記録から使われている時は消さずに 409（先にそちらを消す）。 */
+    if (request.method === 'DELETE' && id) {
+      if (!(await isAdminUser(env, authedUserId))) return json({ error: 'forbidden' }, 403);
+      var delRow_customers = await env.DB.prepare('SELECT id FROM customers WHERE id = ?').bind(id).first();
+      if (!delRow_customers) return json({ error: 'not_found' }, 404);
+      await env.DB.prepare('DELETE FROM customers WHERE id = ?').bind(id).run();
+      return json({ ok: true });
+    }
     if (request.method === 'GET' && !id) {
       var custListResult = await env.DB.prepare('SELECT * FROM customers ORDER BY customerNo').all();
       return json((custListResult.results || []).map(parseCustomerRow));
@@ -1934,8 +2512,9 @@ async function handleApi(pathname, request, env, authedUserId) {
       /* パスワードハッシュ・saltそのものはクライアントへ一切返さない。
        * 管理者メニューに「設定済み／未設定」を表示できるよう、有無（真偽値）だけを
        * hasPassword として付け加える。 */
+      await ensureEmailNotifyColumn(env);
       var usersResult = await env.DB.prepare(
-        'SELECT id, name, email, notifyEmail, department, role, title, kana, quickLinks, googleConnectedAt, calendarColor, passwordHash FROM users'
+        'SELECT id, name, email, notifyEmail, emailNotifyOff, department, role, title, kana, quickLinks, googleConnectedAt, calendarColor, passwordHash FROM users'
       ).all();
       var usersOut = (usersResult.results || []).map(function (u) {
         var hasPassword = !!u.passwordHash;
@@ -1975,7 +2554,8 @@ async function handleApi(pathname, request, env, authedUserId) {
           try {
             await sendNotificationEmails(
               env, [id], 'エイトファミリア社内ポータル：パスワード設定のご案内',
-              resetTargetRow.name + '様\n\n社内ポータルのパスワードを設定（再設定）してください。\n下記のリンクから、48時間以内にご自身で新しいパスワードを設定していただけます。\n\n' + setupUrl + '\n\n※このリンクは一度使用するか、48時間が経過すると無効になります。\n心当たりがない場合は、このメールを破棄してください。'
+              resetTargetRow.name + '様\n\n社内ポータルのパスワードを設定（再設定）してください。\n下記のリンクから、48時間以内にご自身で新しいパスワードを設定していただけます。\n\n' + setupUrl + '\n\n※このリンクは一度使用するか、48時間が経過すると無効になります。\n心当たりがない場合は、このメールを破棄してください。',
+              { force: true }
             );
           } catch (e) { /* メール送信に失敗しても、管理者にはリンクを返すため致命的ではない */ }
         }
@@ -1998,6 +2578,18 @@ async function handleApi(pathname, request, env, authedUserId) {
       } else if (!isSelfEdit && !editorIsAdmin) {
         return json({ error: 'forbidden' }, 403);
       }
+      if (field === 'emailNotifyOff') {
+        await ensureEmailNotifyColumn(env);
+        userData[field] = userData[field] ? 1 : 0;
+      }
+      if (field === 'hiddenQuickLinks') {
+        await ensureHiddenLinksColumn(env);
+        var hiddenArr = [];
+        try { hiddenArr = JSON.parse(String(userData[field] || '[]')); } catch (e) { hiddenArr = []; }
+        if (!Array.isArray(hiddenArr)) hiddenArr = [];
+        hiddenArr = hiddenArr.filter(function (k) { return typeof k === 'string' && k.length <= 600; }).slice(0, 200);
+        userData[field] = JSON.stringify(hiddenArr);
+      }
       await env.DB.prepare('UPDATE users SET ' + field + ' = ? WHERE id = ?')
         .bind(userData[field], id).run();
       return json({ ok: true });
@@ -2018,6 +2610,7 @@ async function handleApi(pathname, request, env, authedUserId) {
 
   if (resource === 'workflow-requests') {
     if (request.method === 'GET' && !id) {
+      await ensureStepLogColumn(env);
       var wfListResult = await env.DB.prepare('SELECT * FROM workflow_requests ORDER BY requestNo DESC').all();
       var wfParsedRows = (wfListResult.results || []).map(parseWorkflowRequestRow);
       /* 関係者（申請者・承認者1・承認者2・最終承認者・確認者）以外には見せない
@@ -2033,6 +2626,7 @@ async function handleApi(pathname, request, env, authedUserId) {
           return false;
         });
       }
+      wfParsedRows.forEach(function (r) { r.myAction = workflowActionForUser(r, authedUserId); });
       return json(wfParsedRows);
     }
     if (request.method === 'POST' && !id) {
@@ -2097,10 +2691,32 @@ async function handleApi(pathname, request, env, authedUserId) {
         if (wfHideResult.error) return json(wfHideResult, 400);
         return json({ ok: true });
       }
+      if (wfActionData.step === 'confirm') {
+        var cfResult = await confirmWorkflowRequest(env, id, authedUserId, wfActionData.comment);
+        if (cfResult.error) return json(cfResult, 400);
+        if (cfResult.applicantId) {
+          var cfLabel = cfResult.requestInfo.title || cfResult.requestInfo.workflowType || '申請';
+          var cfBody = '「' + cfLabel + '」を' + (cfResult.confirmerName || '確認者') + 'さんが確認しました。' + (cfResult.allConfirmed ? '（確認者全員の確認が済みました）' : '');
+          try {
+            await sendPushToUsers(env, [cfResult.applicantId], { title: '申請が確認されました', body: cfBody, url: '/?openWorkflow=' + encodeURIComponent(id) });
+          } catch (e) { /* プッシュ通知の失敗は処理に影響させない */ }
+          try {
+            await createNotifications(env, [cfResult.applicantId], 'workflow_confirmed', '申請したワークフローが確認されました', cfBody, '/?openWorkflow=' + encodeURIComponent(id));
+          } catch (e) { /* お知らせ記録の失敗は処理に影響させない */ }
+        }
+        return json({ ok: true });
+      }
+      if (wfActionData.step === 'remind-confirmers') {
+        var rmResult = await confirmerReminderTargets(env, id, authedUserId);
+        if (rmResult.error) return json(rmResult, 400);
+        await notifyConfirmers(env, rmResult.ids, rmResult.requestInfo, id, true);
+        return json({ ok: true, notified: rmResult.ids.length });
+      }
       if (!wfActionData.decision) {
         return json({ error: 'invalid_request' }, 400);
       }
-      var actResult = await actOnWorkflowRequest(env, id, authedUserId, wfActionData.step, wfActionData.decision, wfActionData.reason);
+      var actResult = await actOnWorkflowRequest(env, id, authedUserId, wfActionData.step, wfActionData.decision, wfActionData.reason, wfActionData.comment);
+      if (actResult.error === 'conflict') return json(actResult, 409);
       if (actResult.error) return json(actResult, 400);
       if (actResult.nextRecipientIds && actResult.nextRecipientIds.length) {
         /* 承認の番が次の承認者へ進んだ場合、その人（たち）へもメール・プッシュで通知する
@@ -2128,6 +2744,9 @@ async function handleApi(pathname, request, env, authedUserId) {
             '/?openWorkflow=' + encodeURIComponent(id)
           );
         } catch (e) { /* お知らせ記録の失敗は承認処理に影響させない */ }
+      }
+      if (actResult.confirmerNotifyIds && actResult.confirmerNotifyIds.length) {
+        await notifyConfirmers(env, actResult.confirmerNotifyIds, actResult.requestInfo, id, false);
       }
       /* 最終決済が完了した場合は、申請者本人へ「決済されました」の通知を送る
        * （確認者の確認が未完了でも、決済フロー自体はここで完了しているため通知する）。 */
@@ -2566,13 +3185,39 @@ async function handleApi(pathname, request, env, authedUserId) {
       try { pollUpdateData = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
       if (!pollUpdateData || !String(pollUpdateData.title || '').trim()) return json({ error: 'invalid_request' }, 400);
       var puAskAttend = !!pollUpdateData.askAttend;
-      var puCands = cleanPollCandsInput(pollUpdateData.cands);
+      /* 設定を保存し直しても、文字が同じ候補は前と同じIDを使う（集まった○△×と決定を消さない）。
+       * 送られてきたIDは、このアンケートの候補の物だけ受け付ける。 */
+      var puOldCandsResult = await env.DB.prepare('SELECT id, label FROM poll_cands WHERE pollId = ?').bind(id).all();
+      var puOldCands = puOldCandsResult.results || [];
+      var puOldById = {};
+      puOldCands.forEach(function (c) { puOldById[c.id] = c; });
+      var puUsedIds = {};
+      var puInCands = Array.isArray(pollUpdateData.cands) ? pollUpdateData.cands : [];
+      var puLabelOf = function (c) { return String((c && c.label) || '').trim().slice(0, 60); };
+      /* 1回目：送られてきたIDは、文字が前と同じ時だけ使う（日時を変えた候補は新しい候補として扱い、
+       * その候補への○△×と決定は引き継がない＝古い日時の予定を残さない）。 */
+      var puRawCands = puInCands.map(function (c) {
+        var cc = { label: c && c.label, date: c && c.date, id: null };
+        var old = (c && typeof c.id === 'string') ? puOldById[c.id] : null;
+        if (old && !puUsedIds[old.id] && old.label === puLabelOf(c)) { cc.id = old.id; puUsedIds[old.id] = true; }
+        return cc;
+      });
+      /* 2回目：IDの無い候補は、まだ使われていない同じ文字の候補のIDを引き継ぐ */
+      puRawCands.forEach(function (cc) {
+        if (cc.id) return;
+        var lbl = puLabelOf(cc);
+        var hit = puOldCands.filter(function (o) { return o.label === lbl && !puUsedIds[o.id]; })[0];
+        if (hit) { cc.id = hit.id; puUsedIds[hit.id] = true; }
+      });
+      var puCands = cleanPollCandsInput(puRawCands);
       var puAskDates = !!pollUpdateData.askDates && puCands.length > 0;
       if (!puAskAttend && !puAskDates) return json({ error: 'invalid_request' }, 400);
       var puAllUsersResult = await env.DB.prepare('SELECT id FROM users').all();
       var puValidUserIds = (puAllUsersResult.results || []).map(function (u) { return u.id; });
       var puMemberIds = cleanPollMemberIdsInput(pollUpdateData.memberIds, puValidUserIds);
       var puNow = new Date().toISOString();
+      var puOldMembersResult = await env.DB.prepare('SELECT userId FROM poll_members WHERE pollId = ?').bind(id).all();
+      var puOldMemberIds = (puOldMembersResult.results || []).map(function (r) { return r.userId; });
       var puValidCandIds = {};
       puCands.forEach(function (c) { puValidCandIds[c.id] = true; });
       /* 決定済みの候補が、今回の保存で候補一覧から消えた場合は決定も取り消す
@@ -2580,7 +3225,7 @@ async function handleApi(pathname, request, env, authedUserId) {
       var puNewFixedCandId = (pollRow.fixedCandId && puValidCandIds[pollRow.fixedCandId]) ? pollRow.fixedCandId : null;
       var puClosed = typeof pollUpdateData.closed === 'boolean' ? pollUpdateData.closed : !!pollRow.closed;
 
-      await env.DB.prepare(
+      var puUpdateStmt = env.DB.prepare(
         'UPDATE polls SET title = ?, note = ?, askAttend = ?, askDates = ?, dueDate = ?, partner = ?, replyTemplate = ?, closed = ?, fixedCandId = ?, updatedAt = ? WHERE id = ?'
       ).bind(
         String(pollUpdateData.title).trim().slice(0, 80),
@@ -2591,41 +3236,101 @@ async function handleApi(pathname, request, env, authedUserId) {
         String(pollUpdateData.replyTemplate || '').slice(0, 2000),
         puClosed ? 1 : 0, puNewFixedCandId,
         puNow, id
-      ).run();
+      );
 
       /* 候補日・答える人は、一旦すべて削除してから入れ直す。既存の投票(poll_answers)は
        * そのまま残し、消えた候補へのJSON上の投票は以後の集計では候補一覧に無いIDとして
        * 単に無視される（表示側は候補一覧にある物だけを数えるため）。 */
-      await env.DB.batch([
-        env.DB.prepare('DELETE FROM poll_cands WHERE pollId = ?').bind(id),
-        env.DB.prepare('DELETE FROM poll_members WHERE pollId = ?').bind(id)
-      ]);
+      /* 設定の更新・候補と答える人の入れ直しは1つのまとまりで行う（途中で失敗しても半端に消えない） */
       var puInsStmts = puCands.map(function (c) {
         return env.DB.prepare('INSERT INTO poll_cands (id, pollId, label, date, sort) VALUES (?, ?, ?, ?, ?)')
           .bind(c.id, id, c.label, c.date, c.sort);
       }).concat(puMemberIds.map(function (uid) {
         return env.DB.prepare('INSERT INTO poll_members (pollId, userId) VALUES (?, ?)').bind(id, uid);
       }));
-      if (puInsStmts.length) await env.DB.batch(puInsStmts);
+      await env.DB.batch([
+        puUpdateStmt,
+        env.DB.prepare('DELETE FROM poll_cands WHERE pollId = ?').bind(id),
+        env.DB.prepare('DELETE FROM poll_members WHERE pollId = ?').bind(id)
+      ].concat(puInsStmts));
 
       /* 決定済みの日程を取り消す形になった場合は、連動して作っていたportal_eventsも削除する。 */
+      var puGoogleDeleteFailed = false;
       if (pollRow.fixedEventId && !puNewFixedCandId) {
         var puOldEventRow = await env.DB.prepare('SELECT * FROM portal_events WHERE id = ?').bind(pollRow.fixedEventId).first();
         if (puOldEventRow) {
-          try { await syncPortalEventToGoogle(env, 'delete', puOldEventRow, []); } catch (e) { /* ベストエフォート */ }
+          try {
+            var puDel = await syncPortalEventToGoogle(env, 'delete', puOldEventRow, []);
+            if (googleDeleteLeftOver(puOldEventRow, puDel)) puGoogleDeleteFailed = true;
+          } catch (e) { if (puOldEventRow.googleEventId) puGoogleDeleteFailed = true; }
           await env.DB.prepare('DELETE FROM portal_events WHERE id = ?').bind(pollRow.fixedEventId).run();
         }
         await env.DB.prepare('UPDATE polls SET fixedEventId = NULL WHERE id = ?').bind(id).run();
       }
-      return json({ ok: true });
+
+      /* 決定が残っている時は、答える人・参加を聞くかの変更を、決めた予定の参加者にも反映する */
+      var puSync = { updated: false, googleSync: 'none' };
+      if (puNewFixedCandId && pollRow.fixedEventId) {
+        var puPollAfter = Object.assign({}, pollRow, { askAttend: puAskAttend ? 1 : 0, fixedCandId: puNewFixedCandId });
+        try { puSync = await refreshPollFixedEventParticipants(env, puPollAfter); } catch (e) { puSync = { updated: false, googleSync: 'failed' }; }
+      }
+
+      /* 途中で足した「答える人」には回答の依頼を、候補が変わった時は前からいる人に見直しの知らせを送る。
+       * 受付を終えている（締切後・締め切り済み）時は送らない。 */
+      var puPollTitle = String(pollUpdateData.title).trim().slice(0, 80);
+      var puIsOpen = !puClosed && !isPollDuePassed({ dueDate: (typeof pollUpdateData.dueDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(pollUpdateData.dueDate)) ? pollUpdateData.dueDate : null });
+      var puAddedIds = puMemberIds.filter(function (uid) { return puOldMemberIds.indexOf(uid) === -1 && uid !== authedUserId; });
+      var puOldCandIdList = puOldCands.map(function (c) { return c.id; });
+      var puNewCandIdList = puCands.map(function (c) { return c.id; });
+      var puCandsChanged = puAskDates && (puOldCandIdList.length !== puNewCandIdList.length ||
+        puNewCandIdList.some(function (cid) { return puOldCandIdList.indexOf(cid) === -1; }));
+      var puStayIds = puMemberIds.filter(function (uid) { return puOldMemberIds.indexOf(uid) !== -1 && uid !== authedUserId; });
+      var puCreatorName = pollRow.creatorName || '担当者';
+      var puPollUrl = '/?openPoll=' + encodeURIComponent(id);
+      if (puIsOpen && puAddedIds.length) {
+        try {
+          await sendPushToUsers(env, puAddedIds, {
+            title: '日程アンケートが届きました',
+            body: puCreatorName + 'さんから「' + puPollTitle + '」の回答依頼が届いています。',
+            url: puPollUrl
+          });
+        } catch (e) { /* 通知の失敗は保存に影響させない */ }
+        try {
+          await createNotifications(env, puAddedIds, 'poll_created', '日程アンケートに回答してください',
+            puCreatorName + 'さんからの「' + puPollTitle + '」', puPollUrl);
+        } catch (e) { /* お知らせ記録の失敗は保存に影響させない */ }
+      }
+      if (puIsOpen && puCandsChanged && puStayIds.length) {
+        try {
+          await sendPushToUsers(env, puStayIds, {
+            title: '日程アンケートの候補が変わりました',
+            body: '「' + puPollTitle + '」の候補が変わりました。回答を見直してください。',
+            url: puPollUrl
+          });
+        } catch (e) { /* 通知の失敗は保存に影響させない */ }
+        try {
+          await createNotifications(env, puStayIds, 'poll_cands_changed', '日程アンケートの候補が変わりました',
+            '「' + puPollTitle + '」の回答を見直してください', puPollUrl);
+        } catch (e) { /* お知らせ記録の失敗は保存に影響させない */ }
+      }
+      return json({
+        ok: true, googleDeleteFailed: puGoogleDeleteFailed,
+        fixedEventUpdated: puSync.updated, googleSync: puSync.googleSync,
+        notifiedNew: puIsOpen ? puAddedIds.length : 0,
+        notifiedCandsChanged: (puIsOpen && puCandsChanged) ? puStayIds.length : 0
+      });
     }
 
     if (request.method === 'DELETE' && !pollSub) {
       if (!pollIsOwnerOrAdmin) return json({ error: 'forbidden' }, 403);
+      var delPollGoogleFailed = false;
       if (pollRow.fixedEventId) {
         var delOldEventRow = await env.DB.prepare('SELECT * FROM portal_events WHERE id = ?').bind(pollRow.fixedEventId).first();
         if (delOldEventRow) {
-          try { await syncPortalEventToGoogle(env, 'delete', delOldEventRow, []); } catch (e) { /* ベストエフォート */ }
+          try {
+            var delPollDel = await syncPortalEventToGoogle(env, 'delete', delOldEventRow, []);
+            if (googleDeleteLeftOver(delOldEventRow, delPollDel)) delPollGoogleFailed = true;
+          } catch (e) { if (delOldEventRow.googleEventId) delPollGoogleFailed = true; }
           await env.DB.prepare('DELETE FROM portal_events WHERE id = ?').bind(pollRow.fixedEventId).run();
         }
       }
@@ -2635,12 +3340,12 @@ async function handleApi(pathname, request, env, authedUserId) {
         env.DB.prepare('DELETE FROM poll_cands WHERE pollId = ?').bind(id),
         env.DB.prepare('DELETE FROM polls WHERE id = ?').bind(id)
       ]);
-      return json({ ok: true });
+      return json({ ok: true, googleDeleteFailed: delPollGoogleFailed });
     }
 
     if (request.method === 'PUT' && pollSub === 'answer') {
       if (!(await canAccessPoll(env, pollRow, authedUserId, pollIsAdmin2))) return json({ error: 'forbidden' }, 403);
-      if (!!pollRow.closed || isPollDuePassed(pollRow)) return json({ error: 'closed' }, 409);
+      if (isPollClosedNow(pollRow)) return json({ error: 'closed' }, 409);
       var ansData;
       try { ansData = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
       if (!ansData) return json({ error: 'invalid_request' }, 400);
@@ -2665,13 +3370,19 @@ async function handleApi(pathname, request, env, authedUserId) {
         'INSERT INTO poll_answers (pollId, userId, attend, dates, comment, updatedAt) VALUES (?, ?, ?, ?, ?, ?) ' +
         'ON CONFLICT(pollId, userId) DO UPDATE SET attend = excluded.attend, dates = excluded.dates, comment = excluded.comment, updatedAt = excluded.updatedAt'
       ).bind(id, authedUserId, ansAttend, JSON.stringify(ansDates), ansComment, ansNow).run();
-      return json({ ok: true });
+      var ansSync;
+      try { ansSync = await refreshPollFixedEventParticipants(env, pollRow); } catch (e) { ansSync = { updated: false, googleSync: 'failed' }; }
+      return json({ ok: true, fixedEventUpdated: ansSync.updated, googleSync: ansSync.googleSync });
     }
 
     if (request.method === 'DELETE' && pollSub === 'answer') {
       if (!(await canAccessPoll(env, pollRow, authedUserId, pollIsAdmin2))) return json({ error: 'forbidden' }, 403);
+      /* 締切後・受付終了後は、回答の取り消しもできない（回答の送信と同じ扱い） */
+      if (isPollClosedNow(pollRow)) return json({ error: 'closed' }, 409);
       await env.DB.prepare('DELETE FROM poll_answers WHERE pollId = ? AND userId = ?').bind(id, authedUserId).run();
-      return json({ ok: true });
+      var delAnsSync;
+      try { delAnsSync = await refreshPollFixedEventParticipants(env, pollRow); } catch (e) { delAnsSync = { updated: false, googleSync: 'failed' }; }
+      return json({ ok: true, fixedEventUpdated: delAnsSync.updated, googleSync: delAnsSync.googleSync });
     }
 
     if (request.method === 'POST' && pollSub === 'fix') {
@@ -2681,53 +3392,71 @@ async function handleApi(pathname, request, env, authedUserId) {
       var fixCandId = (fixData && typeof fixData.candId === 'string' && fixData.candId) ? fixData.candId : null;
 
       if (!fixCandId) {
+        var fuGoogleDeleteFailed = false;
         if (pollRow.fixedEventId) {
           var fuEventRow = await env.DB.prepare('SELECT * FROM portal_events WHERE id = ?').bind(pollRow.fixedEventId).first();
           if (fuEventRow) {
-            try { await syncPortalEventToGoogle(env, 'delete', fuEventRow, []); } catch (e) { /* ベストエフォート */ }
+            try {
+              var fuDel = await syncPortalEventToGoogle(env, 'delete', fuEventRow, []);
+              if (googleDeleteLeftOver(fuEventRow, fuDel)) fuGoogleDeleteFailed = true;
+            } catch (e) { if (fuEventRow.googleEventId) fuGoogleDeleteFailed = true; }
             await env.DB.prepare('DELETE FROM portal_events WHERE id = ?').bind(pollRow.fixedEventId).run();
           }
         }
         await env.DB.prepare('UPDATE polls SET fixedCandId = NULL, fixedEventId = NULL, updatedAt = ? WHERE id = ?')
           .bind(new Date().toISOString(), id).run();
-        return json({ ok: true, fixedCandId: null });
+        return json({ ok: true, fixedCandId: null, googleDeleteFailed: fuGoogleDeleteFailed });
       }
 
       var fixCandRow = await env.DB.prepare('SELECT * FROM poll_cands WHERE id = ? AND pollId = ?').bind(fixCandId, id).first();
       if (!fixCandRow) return json({ error: 'not_found' }, 404);
       if (!fixCandRow.date) return json({ error: 'no_date' }, 400);
+      /* 同じ枠で決定済みなら何もしない（連打や再送で予定・通知を二重にしない） */
+      if (pollRow.fixedCandId === fixCandId && pollRow.fixedEventId) {
+        return json({ ok: true, fixedCandId: fixCandId, fixedEventId: pollRow.fixedEventId, unchanged: true });
+      }
+      /* 時刻の確認は、前の予定を消すより先に済ませる（失敗した時に元の予定を残すため） */
+      var fixTime = parsePollCandTimeRange(fixCandRow.label);
+      var fixStart = fixTime ? fixTime.startTime : null;
+      var fixEnd = fixTime ? (fixTime.endTime || addOneHourHHMM(fixTime.startTime)) : null;
+      if (fixTime && !fixTime.endTime && fixEnd <= fixStart) fixEnd = '23:59';
+      if (fixTime && (fixTime.bad || fixEnd <= fixStart)) return json({ error: 'bad_time' }, 400);
 
       /* 既に決定済みの予定があれば、先に消してから作り直す（決め直しても二重に作らない）。 */
+      var fixGoogleDeleteFailed = false;
       if (pollRow.fixedEventId) {
         var fuPrevEventRow = await env.DB.prepare('SELECT * FROM portal_events WHERE id = ?').bind(pollRow.fixedEventId).first();
         if (fuPrevEventRow) {
-          try { await syncPortalEventToGoogle(env, 'delete', fuPrevEventRow, []); } catch (e) { /* ベストエフォート */ }
+          try {
+            var fuPrevDel = await syncPortalEventToGoogle(env, 'delete', fuPrevEventRow, []);
+            if (googleDeleteLeftOver(fuPrevEventRow, fuPrevDel)) fixGoogleDeleteFailed = true;
+          } catch (e) { if (fuPrevEventRow.googleEventId) fixGoogleDeleteFailed = true; }
           await env.DB.prepare('DELETE FROM portal_events WHERE id = ?').bind(pollRow.fixedEventId).run();
         }
       }
 
-      var fixAnswersResult = await env.DB.prepare('SELECT userId, attend FROM poll_answers WHERE pollId = ?').bind(id).all();
-      var fixAnswerRows = fixAnswersResult.results || [];
-      var fixParticipantIds = pollRow.askAttend
-        ? fixAnswerRows.filter(function (r) { return r.attend === 'yes'; }).map(function (r) { return r.userId; })
-        : fixAnswerRows.map(function (r) { return r.userId; });
-      if (fixParticipantIds.indexOf(pollRow.creatorId) === -1) fixParticipantIds.push(pollRow.creatorId);
-      var fixUniqueIds = fixParticipantIds.filter(function (v, i, arr) { return arr.indexOf(v) === i; });
-      var fixNamesById = await lookupUserNames(env, fixUniqueIds);
-      var fixParticipants = fixUniqueIds.map(function (pid) { return { id: pid, name: fixNamesById[pid] || '' }; });
+      /* 予定に入れるのは、今の「答える人」のうち、参加と答え（参加を聞く時）、決めた枠に×を付けていない人。 */
+      var fixCalc = await computePollFixParticipants(env, pollRow, fixCandId);
+      var fixUniqueIds = fixCalc.ids;
+      var fixNamesById = fixCalc.namesById;
+      var fixParticipants = fixCalc.participants;
 
       var fixMemo = '日程アンケート「' + pollRow.title + '」で決定した日程です。';
+      var fixAllDay = !fixTime;
+      var fixWhenText = fixCandRow.label || fixCandRow.date;
       var fixEventRowForGoogle = {
         creatorId: pollRow.creatorId, googleEventId: null, title: pollRow.title,
-        eventDate: fixCandRow.date, startTime: null, endTime: null, allDay: true,
+        eventDate: fixCandRow.date, startTime: fixStart, endTime: fixEnd, allDay: fixAllDay,
         location: '', memo: fixMemo
       };
       var fixEmails = await lookupUserEmails(env, fixUniqueIds.filter(function (pid) { return pid !== pollRow.creatorId; }));
       var fixGoogleEventId = null;
+      var fixGoogleSync = 'failed';
       try {
         var fixSyncResult = await syncPortalEventToGoogle(env, 'create', fixEventRowForGoogle, fixEmails);
         fixGoogleEventId = fixSyncResult.googleEventId || null;
-      } catch (e) { /* ベストエフォート：失敗してもポータル内の決定は続行する */ }
+        fixGoogleSync = fixSyncResult.synced ? 'ok' : (fixSyncResult.reason || 'failed');
+      } catch (e) { /* ベストエフォート：失敗してもポータル内の決定は続行する（失敗したことは画面に返す） */ }
 
       var fixEventId = crypto.randomUUID();
       var fixNow = new Date().toISOString();
@@ -2735,7 +3464,7 @@ async function handleApi(pathname, request, env, authedUserId) {
         'creatorId', 'creatorName', 'participantsJson', 'createdAt', 'updatedAt'];
       var fixInsertSql = 'INSERT INTO portal_events (' + fixCols.join(', ') + ') VALUES (' + fixCols.map(function () { return '?'; }).join(', ') + ')';
       await env.DB.prepare(fixInsertSql).bind(
-        fixEventId, pollRow.title, fixCandRow.date, null, null, 1, '', fixMemo, 0, null, null,
+        fixEventId, pollRow.title, fixCandRow.date, fixStart, fixEnd, fixAllDay ? 1 : 0, '', fixMemo, 0, null, null,
         pollRow.creatorId, pollRow.creatorName || fixNamesById[pollRow.creatorId] || '', JSON.stringify(fixParticipants), fixNow, fixNow
       ).run();
       if (fixGoogleEventId) {
@@ -2753,7 +3482,7 @@ async function handleApi(pathname, request, env, authedUserId) {
         try {
           await sendPushToUsers(env, fixNotifyIds, {
             title: '日程アンケートの日程が決まりました',
-            body: '「' + pollRow.title + '」は ' + fixCandRow.date + ' に決まりました。',
+            body: '「' + pollRow.title + '」は ' + fixWhenText + ' に決まりました。',
             url: '/?openPoll=' + encodeURIComponent(id)
           });
         } catch (e) { /* プッシュ通知の失敗は日程決定に影響させない */ }
@@ -2761,13 +3490,13 @@ async function handleApi(pathname, request, env, authedUserId) {
           await createNotifications(
             env, fixNotifyIds, 'poll_fixed',
             '日程アンケートの日程が決まりました',
-            '「' + pollRow.title + '」は ' + fixCandRow.date + ' に決まりました。',
+            '「' + pollRow.title + '」は ' + fixWhenText + ' に決まりました。',
             '/?openPoll=' + encodeURIComponent(id)
           );
         } catch (e) { /* お知らせ記録の失敗は日程決定に影響させない */ }
       }
 
-      return json({ ok: true, fixedCandId: fixCandId, fixedEventId: fixEventId });
+      return json({ ok: true, fixedCandId: fixCandId, fixedEventId: fixEventId, googleSync: fixGoogleSync, googleDeleteFailed: fixGoogleDeleteFailed });
     }
 
     return json({ error: 'not_found' }, 404);
@@ -2863,6 +3592,17 @@ async function handleApi(pathname, request, env, authedUserId) {
     if (request.method === 'PUT' && !id) {
       /* 一覧をまとめて既読にする（お知らせパネルを開いた時など）。 */
       await env.DB.prepare('UPDATE notifications SET isRead = 1 WHERE userId = ? AND isRead = 0')
+        .bind(authedUserId).run();
+      return json({ ok: true });
+    }
+    /* 2026-12-14 確認したお知らせを本人が「✖」で消せるようにする（自分の分だけ）。 */
+    if (request.method === 'DELETE' && id) {
+      await env.DB.prepare('DELETE FROM notifications WHERE id = ? AND userId = ?')
+        .bind(id, authedUserId).run();
+      return json({ ok: true });
+    }
+    if (request.method === 'DELETE' && !id) {
+      await env.DB.prepare('DELETE FROM notifications WHERE userId = ?')
         .bind(authedUserId).run();
       return json({ ok: true });
     }
@@ -3137,8 +3877,13 @@ async function handleApi(pathname, request, env, authedUserId) {
         timeMin = firstOfMonth.toISOString();
         timeMax = firstOfNextMonth.toISOString();
       }
+      /* timeZone を必ず日本時間にする。指定しないとGoogleはその人のカレンダー設定の
+       * タイムゾーンで dateTime を返すため、設定が日本以外の人だけ、下の突き合わせと
+       * 画面の「文字列の11〜16文字目＝時刻」という読み方がずれ、ポータルの予定の
+       * 時刻がずれて上書きされていた。 */
       var calParams = new URLSearchParams({
-        timeMin: timeMin, timeMax: timeMax, singleEvents: 'true', orderBy: 'startTime', maxResults: '250'
+        timeMin: timeMin, timeMax: timeMax, singleEvents: 'true', orderBy: 'startTime', maxResults: '250',
+        timeZone: 'Asia/Tokyo'
       });
       /* 1回の取得では最大250件までしか返らないため、nextPageToken を使って
        * 全ページを取り切る（以前は1ページ目だけを見ており、月内に251件以上の
@@ -3174,15 +3919,48 @@ async function handleApi(pathname, request, env, authedUserId) {
         return json({ connected: true, email: calUser.googleEmail, events: [], viewingUserId: viewUserId, viewingUserName: calUser.name, isSelf: viewUserId === authedUserId, error: 'fetch_failed' });
       }
       var evData = { items: primaryItems };
+      /* 同僚の予定を見る時は、Google側で「非公開」にした予定の中身を出さない
+       * （いつ予定があるかだけ分かるよう「予定あり」に差し替える。ポータルの非公開の予定と同じ扱い）。 */
+      var calViewingOther = viewUserId !== authedUserId;
+      var calPrivateGids = [];
       var events = (evData.items || []).map(function (ev) {
+        var calHide = calViewingOther && (ev.visibility === 'private' || ev.visibility === 'confidential');
         return {
           id: ev.id,
-          title: ev.summary || '（無題の予定）',
+          title: calHide ? '予定あり' : (ev.summary || '（無題の予定）'),
+          isRedacted: calHide,
           start: (ev.start && (ev.start.dateTime || ev.start.date)) || null,
           end: (ev.end && (ev.end.dateTime || ev.end.date)) || null,
           allDay: !!(ev.start && ev.start.date && !ev.start.dateTime)
         };
       });
+      /* 同僚の予定を見る時も、Google側で非公開になっているのにポータル側が公開のままの予定を
+       * 非公開にそろえる（本人がカレンダーを開くのを待たずに、ポータルの予定一覧から中身が見えないように）。 */
+      if (calViewingOther) {
+        calPrivateGids = (evData.items || []).filter(function (ev) {
+          return ev.id && (ev.visibility === 'private' || ev.visibility === 'confidential');
+        }).map(function (ev) { return ev.id; });
+        if (calPrivateGids.length) {
+          /* 1回に渡せる値の数に上限があるので90件ずつに分け、まとめて1回で書き込む */
+          var calPrivStmts = [];
+          for (var cpi = 0; cpi < calPrivateGids.length; cpi += 90) {
+            var cpChunk = calPrivateGids.slice(cpi, cpi + 90);
+            var cpStmt = env.DB.prepare(
+              'UPDATE portal_events SET isPrivate = 1 WHERE creatorId = ? AND isPrivate = 0 AND googleEventId IN (' +
+              cpChunk.map(function () { return '?'; }).join(', ') + ')'
+            );
+            calPrivStmts.push(cpStmt.bind.apply(cpStmt, [viewUserId].concat(cpChunk)));
+          }
+          /* 失敗したら1回だけやり直す。それでも失敗した時は、下の返事に非公開の一覧を付けて、
+           * 画面側でもポータルの予定を「予定あり」に伏せる（書き込みの失敗で中身が見えないように）。 */
+          rememberPrivateGids(viewUserId, calPrivateGids);
+          try { await env.DB.batch(calPrivStmts); }
+          catch (e) {
+            try { await env.DB.batch(calPrivStmts); }
+            catch (e2) { /* サーバーの控えと画面側で伏せる。次にカレンダーを開いた時にもう一度そろえる */ }
+          }
+        }
+      }
       /* 「primary」カレンダー以外（本人がGoogle側で追加した別のカレンダー、
        * 共有カレンダー等）に登録した予定は、今までここで取得していなかったため
        * ポータル側に反映されなかった。ポータル作成分の突き合わせ（上の
@@ -3256,10 +4034,19 @@ async function handleApi(pathname, request, env, authedUserId) {
       if (viewUserId === authedUserId) try {
         var googleEventById = {};
         (evData.items || []).forEach(function (gev) { googleEventById[gev.id] = gev; });
-        var reconcileFrom = new Date(timeMin).toISOString().slice(0, 10);
-        var reconcileTo = new Date(timeMax).toISOString().slice(0, 10);
+        /* 突き合わせの日付範囲は日本時間で切る。以前は世界時（UTC）の日付で切っており、
+         * 日本時間の0時始まりの範囲が前日から始まる扱いになって、Googleの取得範囲に
+         * 入らない前日の予定を「Googleで消された」と見なして削除していた。
+         * 開始が日本時間の0時ちょうどでない時は翌日から（範囲外を消さない側に倒す）。 */
+        var JST_OFFSET_MS = 9 * 60 * 60 * 1000;
+        var reconcileFromJst = new Date(Date.parse(timeMin) + JST_OFFSET_MS).toISOString();
+        var reconcileFrom = reconcileFromJst.slice(0, 10);
+        if (reconcileFromJst.slice(11, 23) !== '00:00:00.000') {
+          reconcileFrom = new Date(Date.parse(reconcileFrom + 'T00:00:00Z') + 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+        }
+        var reconcileTo = new Date(Date.parse(timeMax) + JST_OFFSET_MS).toISOString().slice(0, 10);
         var syncedRowsResult = await env.DB.prepare(
-          'SELECT id, title, eventDate, startTime, endTime, allDay, location, memo, googleEventId FROM portal_events WHERE creatorId = ? AND googleEventId IS NOT NULL AND eventDate >= ? AND eventDate < ?'
+          'SELECT id, title, eventDate, startTime, endTime, allDay, location, memo, googleEventId, isPrivate FROM portal_events WHERE creatorId = ? AND googleEventId IS NOT NULL AND eventDate >= ? AND eventDate < ?'
         ).bind(viewUserId, reconcileFrom, reconcileTo).all();
         var syncedRows = (syncedRowsResult && syncedRowsResult.results) || [];
         /* 以前は1行ごとにUPDATE/DELETEをawaitしており、同期対象が多いと遅かった
@@ -3285,6 +4072,11 @@ async function handleApi(pathname, request, env, authedUserId) {
             if (gStartRaw) { gEventDate = gStartRaw.slice(0, 10); gStartTime = gStartRaw.slice(11, 16); }
             if (gEndRaw) { gEndTime = gEndRaw.slice(11, 16); }
           }
+          /* Google側で「非公開」にされた予定は、ポータル側も非公開にそろえる（同僚に中身を見せない）。
+           * 逆（非公開→公開）はしない（安全な側に倒す）。 */
+          if ((gev.visibility === 'private' || gev.visibility === 'confidential') && !reconcileRow.isPrivate) {
+            reconcileStmts.push(env.DB.prepare('UPDATE portal_events SET isPrivate = 1 WHERE id = ?').bind(reconcileRow.id));
+          }
           if (!gEventDate) continue; // 日時が取得できない場合は上書きしない
           var gTitle = gev.summary || '（無題の予定）';
           var gLocation = gev.location || '';
@@ -3301,12 +4093,61 @@ async function handleApi(pathname, request, env, authedUserId) {
         }
         if (reconcileStmts.length) await env.DB.batch(reconcileStmts);
       } catch (e) { /* 突き合わせに失敗しても予定取得自体は継続する */ }
-      return json({ connected: true, email: calUser.googleEmail, events: events, viewingUserId: viewUserId, viewingUserName: calUser.name, isSelf: viewUserId === authedUserId });
+      return json({ connected: true, email: calUser.googleEmail, events: events, viewingUserId: viewUserId, viewingUserName: calUser.name, isSelf: viewUserId === authedUserId, privateGoogleEventIds: calPrivateGids });
     }
     if (request.method === 'DELETE' && !id) {
       await env.DB.prepare(
         'UPDATE users SET googleAccessToken = NULL, googleRefreshToken = NULL, googleTokenExpiry = NULL, googleEmail = NULL, googleConnectedAt = NULL WHERE id = ?'
       ).bind(authedUserId).run();
+      return json({ ok: true });
+    }
+    return json({ error: 'not_found' }, 404);
+  }
+
+  if (resource === 'facilities') {
+    /* 施設（会議室など）の一覧。見るのはログインしている全員、
+     * 追加・名前の変更・並べ替え・削除は管理者だけ。 */
+    await ensureFacilitySchema(env);
+    if (request.method === 'GET' && !id) {
+      return json(await listFacilities(env));
+    }
+    if (!(await isAdminUser(env, authedUserId))) return json({ error: 'forbidden' }, 403);
+    var facBody = null;
+    if (request.method === 'POST' || request.method === 'PUT') {
+      try { facBody = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+      if (!facBody || typeof facBody !== 'object') return json({ error: 'invalid_request' }, 400);
+    }
+    if (request.method === 'POST' && !id) {
+      var facName = String(facBody.name || '').trim().slice(0, 40);
+      if (!facName) return json({ error: 'invalid_request' }, 400);
+      var facMax = await env.DB.prepare('SELECT MAX(sortOrder) AS m FROM facilities').first();
+      var facNew = { id: crypto.randomUUID(), name: facName, sortOrder: ((facMax && facMax.m) || 0) + 1, createdAt: new Date().toISOString() };
+      await env.DB.prepare('INSERT INTO facilities (id, name, sortOrder, createdAt) VALUES (?, ?, ?, ?)')
+        .bind(facNew.id, facNew.name, facNew.sortOrder, facNew.createdAt).run();
+      return json(facNew);
+    }
+    if (request.method === 'PUT' && id === 'order') {
+      /* 並べ替え：{ ids: [...] } の順に sortOrder を振り直す */
+      var facOrder = Array.isArray(facBody.ids) ? facBody.ids.filter(function (x) { return typeof x === 'string'; }) : null;
+      if (!facOrder) return json({ error: 'invalid_request' }, 400);
+      if (facOrder.length) {
+        await env.DB.batch(facOrder.map(function (fid, i) {
+          return env.DB.prepare('UPDATE facilities SET sortOrder = ? WHERE id = ?').bind(i + 1, fid);
+        }));
+      }
+      return json(await listFacilities(env));
+    }
+    if (request.method === 'PUT' && id) {
+      var facExisting = await env.DB.prepare('SELECT id FROM facilities WHERE id = ?').bind(id).first();
+      if (!facExisting) return json({ error: 'not_found' }, 404);
+      var facNewName = String(facBody.name || '').trim().slice(0, 40);
+      if (!facNewName) return json({ error: 'invalid_request' }, 400);
+      await env.DB.prepare('UPDATE facilities SET name = ? WHERE id = ?').bind(facNewName, id).run();
+      return json({ ok: true });
+    }
+    if (request.method === 'DELETE' && id) {
+      /* 予定に残る施設IDは、施設一覧に無い物として表示・重なりの確かめから外れる */
+      await env.DB.prepare('DELETE FROM facilities WHERE id = ?').bind(id).run();
       return json({ ok: true });
     }
     return json({ error: 'not_found' }, 404);
@@ -3324,6 +4165,7 @@ async function handleApi(pathname, request, env, authedUserId) {
      * 作成者が書き込み権限付きでGoogleカレンダーと連携済みの場合、作成者本人の
      * 実際のGoogleカレンダーにも反映し、参加者にはGoogle側からカレンダー
      * 招待メールが送られる（googleEventId列で紐づくGoogle側イベントを追跡）。 */
+    await ensureFacilitySchema(env);
     if (request.method === 'GET' && !id) {
       var peUrl = new URL(request.url);
       var peFrom = peUrl.searchParams.get('from'); // YYYY-MM-DD
@@ -3334,19 +4176,36 @@ async function handleApi(pathname, request, env, authedUserId) {
         var peParsedWatch = JSON.parse((peViewerRow && peViewerRow.calendarWatchIds) || '[]');
         if (Array.isArray(peParsedWatch)) peWatchIds = peParsedWatch;
       } catch (e) { peWatchIds = []; }
+      /* グループ週表示・空き時間・施設の表示用の任意の引数。
+       * members=id,id,...（最大100人）：その人が作成者か参加者の予定も返す。
+       * facilities=1：施設を使う予定も返す。
+       * どちらも非公開の差し替えは下の同じ基準を通す。引数が無ければ今までと同じ。 */
+      var peMembers = (peUrl.searchParams.get('members') || '').split(',').map(function (s) { return s.trim(); })
+        .filter(Boolean).slice(0, 100);
+      var peWithFacilities = peUrl.searchParams.get('facilities') === '1';
       var peListResult = await env.DB.prepare('SELECT * FROM portal_events ORDER BY eventDate, startTime').all();
       var peRows = (peListResult.results || []).map(parsePortalEventRow).map(function (ev) {
         var isOwnerOrInvited = ev.creatorId === authedUserId || ev.participants.some(function (p) { return p.id === authedUserId; });
         if (isOwnerOrInvited) { ev.isRedacted = false; return ev; }
-        if (peWatchIds.indexOf(ev.creatorId) === -1) return null; // 表示対象外
-        if (!ev.isPrivate) { ev.isRedacted = false; return ev; }
+        var peByMember = peMembers.length > 0 && (peMembers.indexOf(ev.creatorId) !== -1 ||
+          ev.participants.some(function (p) { return peMembers.indexOf(p.id) !== -1; }));
+        var peByFacility = peWithFacilities && ev.facilityIds.length > 0;
+        if (peWatchIds.indexOf(ev.creatorId) === -1 && !peByMember && !peByFacility) return null; // 表示対象外
+        if (!ev.isPrivate && !isRememberedPrivateGid(ev.creatorId, ev.googleEventId)) { ev.isRedacted = false; return ev; }
         /* 非公開：いつ予定があるかだけ分かるように、内容は「予定あり」に差し替える */
         return {
           id: ev.id, eventDate: ev.eventDate, startTime: ev.startTime, endTime: ev.endTime, allDay: ev.allDay,
           title: '予定あり', location: '', memo: '', tag: null,
           creatorId: ev.creatorId, creatorName: ev.creatorName,
           participants: [], isPrivate: true, isRedacted: true,
-          googleEventId: null, googleSynced: false,
+          /* 「誰の予定か」でグループ表示の行に置くための番号だけ（名前・件名は出さない）。
+           * 引数を使う時だけ付けるので、今までの一覧の中身は変わらない。 */
+          participantIds: (peMembers.length ? ev.participants.map(function (p) { return p.id; }) : undefined),
+          /* 施設がふさがっている事は伝える（件名は出さない） */
+          facilityIds: ev.facilityIds,
+          /* Googleの予定の番号は中身を含まない。残しておかないと、画面でGoogle側から来た同じ予定と
+           * 重ねられず「予定あり」が2つ並ぶ。 */
+          googleEventId: ev.googleEventId || null, googleSynced: !!ev.googleSynced,
           createdAt: ev.createdAt, updatedAt: ev.updatedAt
         };
       }).filter(Boolean);
@@ -3365,6 +4224,16 @@ async function handleApi(pathname, request, env, authedUserId) {
         return json({ error: peExpanded.error, maxCount: PORTAL_EVENT_SERIES_MAX_COUNT }, 400);
       }
       var peDates = peExpanded.dates;
+      /* 施設：実在する物だけ残し、繰り返しで作る全日付について重なりを確かめる */
+      var peFacilityIds = await cleanFacilityIds(env, peCreateData.facilityIds);
+      if (peFacilityIds.length) {
+        var peConflicts = await findFacilityConflicts(env, {
+          facilityIds: peFacilityIds, dates: peDates, allDay: !!peCreateData.allDay,
+          startTime: peCreateData.startTime, endTime: peCreateData.endTime, excludeIds: [], viewerId: authedUserId
+        });
+        if (peConflicts.length) return json({ error: 'facility_conflict', conflicts: peConflicts }, 409);
+      }
+      var peFacilityIdsJson = JSON.stringify(peFacilityIds);
       var peSeriesId = peDates.length > 1 ? crypto.randomUUID() : null;
       var peNow = new Date().toISOString();
 
@@ -3378,7 +4247,7 @@ async function handleApi(pathname, request, env, authedUserId) {
       var peParticipantsJson = JSON.stringify(peParticipants);
 
       var peCols = ['id', 'title', 'eventDate', 'startTime', 'endTime', 'allDay', 'location', 'memo', 'isPrivate', 'tag', 'seriesId',
-        'creatorId', 'creatorName', 'participantsJson', 'createdAt', 'updatedAt'];
+        'creatorId', 'creatorName', 'participantsJson', 'createdAt', 'updatedAt', 'facilityIdsJson'];
       var peInsertSql = 'INSERT INTO portal_events (' + peCols.join(', ') + ') VALUES (' + peCols.map(function () { return '?'; }).join(', ') + ')';
       var peRows = peDates.map(function (eventDate) {
         return {
@@ -3397,14 +4266,32 @@ async function handleApi(pathname, request, env, authedUserId) {
 
       /* 日程ぶんのINSERTは1件ずつではなく、1回のバッチにまとめて送る
        * （件数が多いシリーズ登録でサブリクエスト数が膨らまないようにするため）。 */
+      /* 施設を使う時は「重なる予定が無い時だけ入れる」1文にする（同時に2人が予約しても片方だけ通す） */
+      var peGuardSql = peFacilityIds.length
+        ? 'INSERT INTO portal_events (' + peCols.join(', ') + ') SELECT ' + peCols.map(function () { return '?'; }).join(', ') +
+          ' WHERE NOT ' + facilityConflictExistsSql()
+        : peInsertSql;
       var peInsertStmts = peRows.map(function (row) {
-        return env.DB.prepare(peInsertSql).bind(
+        var binds = [
           row.id, row.title, row.eventDate, row.startTime, row.endTime, row.allDay ? 1 : 0,
           row.location, row.memo, row.isPrivate ? 1 : 0, row.tag, peSeriesId,
-          authedUserId, peNamesById[authedUserId] || '', peParticipantsJson, peNow, peNow
-        );
+          authedUserId, peNamesById[authedUserId] || '', peParticipantsJson, peNow, peNow, peFacilityIdsJson
+        ];
+        if (peFacilityIds.length) binds = binds.concat(facilityConflictBinds(row.eventDate, row.id, peFacilityIds, row.allDay, row.startTime, row.endTime));
+        var st = env.DB.prepare(peGuardSql);
+        return st.bind.apply(st, binds);
       });
-      await env.DB.batch(peInsertStmts);
+      var peBatchRes = await env.DB.batch(peInsertStmts);
+      if (peFacilityIds.length && (peBatchRes || []).some(function (r) { return r && r.meta && r.meta.changes === 0; })) {
+        /* 確かめた直後に別の人が同じ施設を取った：入った分も取り消して、1件も保存しない */
+        var peUndo = peRows.map(function (row) { return env.DB.prepare('DELETE FROM portal_events WHERE id = ?').bind(row.id); });
+        await env.DB.batch(peUndo);
+        var peRaceConflicts2 = await findFacilityConflicts(env, {
+          facilityIds: peFacilityIds, dates: peDates, allDay: !!peCreateData.allDay,
+          startTime: peCreateData.startTime, endTime: peCreateData.endTime, excludeIds: [], viewerId: authedUserId
+        });
+        return json({ error: 'facility_conflict', conflicts: peRaceConflicts2 }, 409);
+      }
 
       var peCreatedIds = peRows.map(function (row) { return row.id; });
       var peAnyUnsynced = false;
@@ -3440,17 +4327,62 @@ async function handleApi(pathname, request, env, authedUserId) {
       });
     }
     if (request.method === 'PUT' && id) {
-      var peExisting = await env.DB.prepare('SELECT creatorId FROM portal_events WHERE id = ?').bind(id).first();
+      var peExisting = await env.DB.prepare('SELECT creatorId, isPrivate, googleEventId, facilityIdsJson, participantsJson FROM portal_events WHERE id = ?').bind(id).first();
       if (!peExisting) return json({ error: 'not_found' }, 404);
-      if (peExisting.creatorId !== authedUserId) return json({ error: 'forbidden' }, 403);
+      /* 2026-12-11 アプリ全体の仕様：他の人の予定も変更できる（先方の要望。サイボウズと同じ）。
+       * ただし中身が伏せられる非公開の予定（作成者・参加者以外から見て）は変えられない。削除は作成者だけのまま。 */
+      var peEditorInvolved = peExisting.creatorId === authedUserId || parsePortalEventRow({ participantsJson: peExisting.participantsJson }).participants.some(function (p) { return p.id === authedUserId; });
+      var peHiddenToEditor = !peEditorInvolved && (peExisting.isPrivate || isRememberedPrivateGid(peExisting.creatorId, peExisting.googleEventId));
+      if (peHiddenToEditor) return json({ error: 'forbidden' }, 403);
+      var peCreatorId = peExisting.creatorId;
       var peUpdateData;
       try { peUpdateData = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
       if (!peUpdateData || !peUpdateData.title || !peUpdateData.eventDate) {
         return json({ error: 'invalid_request' }, 400);
       }
-      await updatePortalEvent(env, id, peUpdateData, authedUserId);
+      /* 施設：送られてきた時は確かめて置き換え、送られてこない時（古い画面）は今のまま。
+       * どちらでも、日時を変えた後に他の予定と重ならないかを確かめる（自分自身は除く）。 */
+      var peUpdFacilityIds;
+      /* 2026-12-11 裏用の項目を外から送られても使わない（重複チェックのすり抜け防止） */
+      delete peUpdateData.cleanFacilityIds;
+      delete peUpdateData.facilityGuardIds;
+      if (Array.isArray(peUpdateData.facilityIds)) {
+        peUpdFacilityIds = await cleanFacilityIds(env, peUpdateData.facilityIds);
+        peUpdateData.cleanFacilityIds = peUpdFacilityIds;
+      } else {
+        peUpdFacilityIds = parsePortalEventRow({ facilityIdsJson: peExisting.facilityIdsJson }).facilityIds;
+      }
+      if (peUpdFacilityIds.length) {
+        var peUpdConflicts = await findFacilityConflicts(env, {
+          facilityIds: peUpdFacilityIds, dates: [peUpdateData.eventDate], allDay: !!peUpdateData.allDay,
+          startTime: peUpdateData.startTime, endTime: peUpdateData.endTime, excludeIds: [id], viewerId: authedUserId
+        });
+        if (peUpdConflicts.length) return json({ error: 'facility_conflict', conflicts: peUpdConflicts }, 409);
+        peUpdateData.facilityGuardIds = peUpdFacilityIds;
+      }
+      var peUpdWritten = await updatePortalEvent(env, id, peUpdateData, peCreatorId); // 作成者は参加者から外さない
+      if (peUpdWritten === null) {
+        /* 確かめた直後に別の人が同じ施設を取った */
+        var peRaceConflicts = await findFacilityConflicts(env, {
+          facilityIds: peUpdFacilityIds, dates: [peUpdateData.eventDate], allDay: !!peUpdateData.allDay,
+          startTime: peUpdateData.startTime, endTime: peUpdateData.endTime, excludeIds: [id], viewerId: authedUserId
+        });
+        return json({ error: 'facility_conflict', conflicts: peRaceConflicts }, 409);
+      }
       var updatedRow = parsePortalEventRow(await env.DB.prepare('SELECT * FROM portal_events WHERE id = ?').bind(id).first());
-      /* 非公開に変更された場合：すでにGoogle側へ反映済みなら削除して追従させ、
+      /* 公開に戻した予定は、同僚の表示で伏せるための控えからも外す */
+      if (!updatedRow.isPrivate) forgetPrivateGid(peCreatorId, updatedRow.googleEventId);
+      /* もとから非公開で、Googleの予定とつながっている予定（＝本人がGoogle側で非公開にした予定）：
+       * Googleから消さず、Google側も非公開のまま内容だけ直す。 */
+      if (updatedRow.isPrivate && updatedRow.googleEventId && peExisting.isPrivate && peExisting.googleEventId) {
+        var privEmails = await lookupUserEmails(env, updatedRow.participants.map(function (p) { return p.id; }).filter(function (pid) { return pid !== peCreatorId; }));
+        var privSync = await syncPortalEventToGoogle(env, 'update', updatedRow, privEmails);
+        if (privSync.googleEventId && privSync.googleEventId !== updatedRow.googleEventId) {
+          await env.DB.prepare('UPDATE portal_events SET googleEventId = ? WHERE id = ?').bind(privSync.googleEventId, id).run();
+        }
+        return json({ id: id, googleSynced: privSync.synced });
+      }
+      /* ポータルで非公開に変更された場合：すでにGoogle側へ反映済みなら削除して追従させ、
        * 以後はGoogleカレンダーには反映しない（内容が漏れないようにするため）。 */
       if (updatedRow.isPrivate) {
         if (updatedRow.googleEventId) {
@@ -3459,7 +4391,7 @@ async function handleApi(pathname, request, env, authedUserId) {
         }
         return json({ id: id, googleSynced: false });
       }
-      var updateEmails = await lookupUserEmails(env, updatedRow.participants.map(function (p) { return p.id; }).filter(function (pid) { return pid !== authedUserId; }));
+      var updateEmails = await lookupUserEmails(env, updatedRow.participants.map(function (p) { return p.id; }).filter(function (pid) { return pid !== peCreatorId; }));
       var updateSync = await syncPortalEventToGoogle(env, 'update', updatedRow, updateEmails);
       if (updateSync.googleEventId !== updatedRow.googleEventId) {
         await env.DB.prepare('UPDATE portal_events SET googleEventId = ? WHERE id = ?').bind(updateSync.googleEventId, id).run();
@@ -3516,7 +4448,9 @@ function jsonIdListIncludes(jsonText, userId) {
   if (!jsonText) return false;
   try {
     var arr = JSON.parse(jsonText);
-    return Array.isArray(arr) && arr.indexOf(userId) !== -1;
+    /* 2026-12-11 approver2Json・confirmerJson は {id, name, …} の並びなので、id の文字列の並びと両方を見る
+     * （以前は文字列だけを見ていたため、承認者2・確認者が添付をダウンロードできなかった）。 */
+    return Array.isArray(arr) && arr.some(function (x) { return x === userId || (x && typeof x === 'object' && x.id === userId); });
   } catch (e) {
     return false;
   }
@@ -3533,14 +4467,15 @@ function jsonIdListIncludes(jsonText, userId) {
 async function canAccessWorkflowFile(env, fileId, authedUserId, uploadedBy) {
   if (uploadedBy && uploadedBy === authedUserId) return true;
   if (await isAdminUser(env, authedUserId)) return true;
-  var row = await env.DB.prepare(
+  /* 「再利用する」で同じ添付を持つ申請が複数ある時も、どれか1件の関係者なら見られるよう全件を見る */
+  var wfFileRows = await env.DB.prepare(
     "SELECT applicantId, approver1Id, approver2Json, finalApproverId, confirmerJson FROM workflow_requests WHERE fileNames LIKE ?"
-  ).bind('%' + fileId + '%').first();
-  if (!row) return false;
-  if (row.applicantId === authedUserId || row.approver1Id === authedUserId || row.finalApproverId === authedUserId) return true;
-  if (jsonIdListIncludes(row.approver2Json, authedUserId)) return true;
-  if (jsonIdListIncludes(row.confirmerJson, authedUserId)) return true;
-  return false;
+  ).bind('%' + fileId + '%').all();
+  return (wfFileRows.results || []).some(function (row) {
+    if (row.applicantId === authedUserId || row.approver1Id === authedUserId || row.finalApproverId === authedUserId) return true;
+    if (jsonIdListIncludes(row.approver2Json, authedUserId)) return true;
+    return jsonIdListIncludes(row.confirmerJson, authedUserId);
+  });
 }
 
 /* タスク添付ファイル（/files/taskfile/:id）へのアクセス権を確認する（上と同様の趣旨）。
