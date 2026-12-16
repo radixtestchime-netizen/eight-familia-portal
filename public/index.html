@@ -635,12 +635,17 @@
   .pe-social { border-top: 1px solid var(--border); margin: 6px 0 14px; padding-top: 12px; }
   .pe-social-head { font-size: 12.5px; font-weight: 700; color: var(--text-muted); margin: 12px 0 4px; }
   .pe-social textarea { width: 100%; box-sizing: border-box; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--text); font: inherit; font-size: 16px; margin-top: 6px; }
-  .pe-file-label { display: inline-flex; align-items: center; min-height: 40px; padding: 8px 14px; font-size: 13px; cursor: pointer; }
+  .pe-file-label { display: inline-flex; align-items: center; min-height: 44px; padding: 8px 14px; font-size: 13px; cursor: pointer; }
   .pe-com { border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; margin-bottom: 6px; }
   .pe-com-meta { font-size: 12px; color: var(--text-muted); display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
   .pe-com-body { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.7; margin-top: 2px; }
   .pe-com-body a { color: var(--accent); }
-  .like-btn { min-height: 40px; padding: 6px 14px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: var(--text); font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; }
+  .like-btn { min-height: 44px; padding: 6px 14px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: var(--text); font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; }
+  .pe-social .mb-small { min-height: 44px; min-width: 44px; }
+  .pe-foot button { white-space: nowrap; }
+  @media (max-width: 420px) { .pe-foot, .pe-foot > div { flex-wrap: wrap; } .pe-foot > div:last-child { margin-left: 0 !important; width: 100%; justify-content: flex-end; } }
+  .notif-ck { min-height: 44px; }
+  .notif-ck input { width: 20px !important; height: 20px !important; }
   .like-btn.is-on { border-color: var(--accent); color: var(--accent); }
   .like-names { font-size: 12px; color: var(--text-muted); margin-left: 8px; overflow-wrap: anywhere; }
   .bb-files a { display: inline-block; padding: 10px 0; }
@@ -1727,7 +1732,7 @@
           <p class="bb-err" id="pe-social-err" style="display:none;"></p>
           <div class="bb-btns"><button class="btn-primary mb-small" type="button" data-soc="comment">コメントする</button></div>
         </div>
-        <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
+        <div class="pe-foot" style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
           <div style="display:flex; gap:10px;">
             <button class="btn-text" type="button" id="pe-reuse-btn" data-action="reuse-portal-event" style="display:none;">この予定を再利用</button>
             <button class="btn-text" type="button" id="pe-delete-btn" data-action="delete-portal-event" style="color:var(--sun); display:none;">削除</button>
@@ -10144,8 +10149,8 @@
       var webChecked = notifyPrefChecked(prefs, t.key, 'web') ? ' checked' : '';
       return '<div class="notify-prefs-row" style="display:flex; align-items:center; gap:10px; padding:7px 0; border-bottom:1px solid var(--border);">' +
         '<span style="flex:1; font-size:12.5px; color:var(--text);">' + esc(t.l) + '</span>' +
-        '<label style="display:flex; align-items:center; gap:4px; font-size:11.5px; white-space:nowrap; cursor:pointer;"><input type="checkbox" data-notify-type="' + t.key + '" data-notify-channel="email"' + emailChecked + ' style="width:16px; height:16px; margin:0;">メール</label>' +
-        '<label style="display:flex; align-items:center; gap:4px; font-size:11.5px; white-space:nowrap; cursor:pointer;"><input type="checkbox" data-notify-type="' + t.key + '" data-notify-channel="web"' + webChecked + ' style="width:16px; height:16px; margin:0;">ウェブ内</label>' +
+        '<label class="notif-ck" style="display:flex; align-items:center; gap:4px; font-size:11.5px; white-space:nowrap; cursor:pointer;"><input type="checkbox" data-notify-type="' + t.key + '" data-notify-channel="email"' + emailChecked + ' style="width:16px; height:16px; margin:0;">メール</label>' +
+        '<label class="notif-ck" style="display:flex; align-items:center; gap:4px; font-size:11.5px; white-space:nowrap; cursor:pointer;"><input type="checkbox" data-notify-type="' + t.key + '" data-notify-channel="web"' + webChecked + ' style="width:16px; height:16px; margin:0;">ウェブ内</label>' +
       '</div>';
     }).join('');
   }
