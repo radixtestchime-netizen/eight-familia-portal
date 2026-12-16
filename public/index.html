@@ -16251,6 +16251,8 @@
         var label = (ev.allDay ? '終日' : ev.startTime + (ev.endTime ? '〜' + ev.endTime : '')) + ' ' + (ev.title || '予定あり');
         who.forEach(function (id) { (map[id] = map[id] || []).indexOf(label) === -1 && map[id].push(label); });
       });
+      /* 時刻のある予定（いま何をしているか）を先に、終日の予定を後に */
+      Object.keys(map).forEach(function (id) { map[id].sort(function (x, y) { var ax = x.indexOf('終日') === 0, ay = y.indexOf('終日') === 0; return ax === ay ? (x < y ? -1 : x > y ? 1 : 0) : (ax ? 1 : -1); }); });
       nowMap = map;
       renderUsers();
     }).catch(function () { /* 今の予定が読めなくても名簿はそのまま出す */ });
