@@ -632,6 +632,9 @@
   .mb-edit input { flex: 1 1 140px; min-width: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; font: inherit; font-size: 16px; background: var(--surface); color: var(--text); }
   .mb-small { padding: 6px 10px; font-size: 12.5px; }
   .mb-card [data-mb="edit"] { min-height: 44px; }
+  .mb-now { margin: 6px 0 4px; padding: 6px 8px; border-radius: 8px; background: var(--surface-2, rgba(0,0,0,.04)); font-size: 12.5px; line-height: 1.6; overflow-wrap: anywhere; }
+  .mb-now-tag { display: inline-block; font-size: 11px; font-weight: 700; color: var(--accent); margin-right: 6px; }
+  .mb-now-item { display: block; }
   .pe-social { border-top: 1px solid var(--border); margin: 6px 0 14px; padding-top: 12px; }
   .pe-social-head { font-size: 12.5px; font-weight: 700; color: var(--text-muted); margin: 12px 0 4px; }
   .pe-social textarea { width: 100%; box-sizing: border-box; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--text); font: inherit; font-size: 16px; margin-top: 6px; }
@@ -16211,11 +16214,46 @@
       sel.innerHTML = '<option value="">すべての部署</option>' + deps.map(function (d) { return '<option>' + h(d) + '</option>'; }).join('');
       sel.value = cur;
       renderUsers();
+      loadNow();
     }).catch(function () {
       $('mb-list').innerHTML = '';
       $('mb-empty').textContent = '読み込めませんでした。時間をおいて開き直してください。';
       $('mb-empty').style.display = '';
     });
+  }
+  /* 今の予定：サイボウズの名簿の「現在の予定」と同じ。予定一覧の決まりをそのまま使うので、
+   * 見られない非公開の予定は「予定あり」とだけ出る（件名・場所は出さない）。 */
+  var nowMap = {};
+  function jstNow() {
+    var d = new Date(Date.now() + 9 * 3600 * 1000);
+    var p2 = function (n) { return (n < 10 ? '0' : '') + n; };
+    return { date: d.getUTCFullYear() + '-' + p2(d.getUTCMonth() + 1) + '-' + p2(d.getUTCDate()), time: p2(d.getUTCHours()) + ':' + p2(d.getUTCMinutes()) };
+  }
+  function addMin(t, m) { var a = t.split(':'), x = Number(a[0]) * 60 + Number(a[1]) + m; x = Math.min(x, 24 * 60); return (x < 600 ? '0' : '') + Math.floor(x / 60) + ':' + (x % 60 < 10 ? '0' : '') + (x % 60); }
+  function loadNow() {
+    var ids = users.map(function (u) { return u.id; });
+    if (!ids.length) return;
+    fetch('/api/portal-events?members=' + encodeURIComponent(ids.join(','))).then(function (r) {
+      if (!r.ok) throw new Error('x');
+      return r.json();
+    }).then(function (list) {
+      var n = jstNow(), map = {};
+      (Array.isArray(list) ? list : (list && list.events) || []).forEach(function (ev) {
+        if (!ev || ev.eventDate !== n.date) return;
+        if (!ev.allDay) {
+          if (!ev.startTime) return;
+          var end = ev.endTime && ev.endTime > ev.startTime ? ev.endTime : addMin(ev.startTime, 60);
+          if (!(ev.startTime <= n.time && n.time < end)) return;
+        }
+        var who = (ev.participants || []).map(function (x) { return x.id; });
+        if (!who.length && ev.participantIds) who = ev.participantIds.slice();
+        if (!who.length && ev.creatorId) who = [ev.creatorId];
+        var label = (ev.allDay ? '終日' : ev.startTime + (ev.endTime ? '〜' + ev.endTime : '')) + ' ' + (ev.title || '予定あり');
+        who.forEach(function (id) { (map[id] = map[id] || []).indexOf(label) === -1 && map[id].push(label); });
+      });
+      nowMap = map;
+      renderUsers();
+    }).catch(function () { /* 今の予定が読めなくても名簿はそのまま出す */ });
   }
   function kanaOf(u) { return (u.kana || '').replace(/\s/g, ''); }
   function renderUsers() {
@@ -16252,10 +16290,12 @@
         '<div class="mb-line">電話：' + (phone ? '<a href="tel:' + h(phone.replace(/[^0-9+]/g, '')) + '">' + h(phone) + '</a>' : '<span class="mb-sub">未登録</span>') + '</div>' +
         (canEdit ? '<button class="btn-text mb-small" type="button" data-mb="edit" data-id="' + h(u.id) + '" style="padding-left:0;">連絡先を変える</button>' : '');
     }
+    var nowList = nowMap[u.id] || [];
+    var nowHtml = nowList.length ? '<div class="mb-now"><span class="mb-now-tag">今の予定</span>' + nowList.slice(0, 2).map(function (t) { return '<span class="mb-now-item">' + h(t) + '</span>'; }).join('') + (nowList.length > 2 ? '<span class="mb-sub">ほか' + (nowList.length - 2) + '件</span>' : '') + '</div>' : '';
     return '<div class="mb-card"><div class="mb-name">' + h(u.name || '') + '</div>' +
       (u.kana ? '<div class="mb-kana">' + h(u.kana) + '</div>' : '') +
       ((u.title && u.title !== '一般') ? '<div class="mb-sub">' + h(u.title) + '</div>' : '') +
-      body + '</div>';
+      nowHtml + body + '</div>';
   }
   function putUser(id, field, value) {
     var body = {}; body[field] = value;
