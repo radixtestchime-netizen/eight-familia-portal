@@ -16227,7 +16227,9 @@
   function jstNow() {
     var d = new Date(Date.now() + 9 * 3600 * 1000);
     var p2 = function (n) { return (n < 10 ? '0' : '') + n; };
-    return { date: d.getUTCFullYear() + '-' + p2(d.getUTCMonth() + 1) + '-' + p2(d.getUTCDate()), time: p2(d.getUTCHours()) + ':' + p2(d.getUTCMinutes()) };
+    var y = new Date(d.getTime() - 24 * 3600 * 1000);
+    return { date: d.getUTCFullYear() + '-' + p2(d.getUTCMonth() + 1) + '-' + p2(d.getUTCDate()), time: p2(d.getUTCHours()) + ':' + p2(d.getUTCMinutes()),
+      yday: y.getUTCFullYear() + '-' + p2(y.getUTCMonth() + 1) + '-' + p2(y.getUTCDate()) };
   }
   function addMin(t, m) { var a = t.split(':'), x = Number(a[0]) * 60 + Number(a[1]) + m; x = Math.min(x, 24 * 60); return (x < 600 ? '0' : '') + Math.floor(x / 60) + ':' + (x % 60 < 10 ? '0' : '') + (x % 60); }
   function loadNow() {
@@ -16239,11 +16241,19 @@
     }).then(function (list) {
       var n = jstNow(), map = {};
       (Array.isArray(list) ? list : (list && list.events) || []).forEach(function (ev) {
-        if (!ev || ev.eventDate !== n.date) return;
-        if (!ev.allDay) {
+        if (!ev || (ev.eventDate !== n.date && ev.eventDate !== n.yday)) return;
+        if (ev.allDay) {
+          if (ev.eventDate !== n.date) return;
+        } else {
           if (!ev.startTime) return;
-          var end = ev.endTime && ev.endTime > ev.startTime ? ev.endTime : addMin(ev.startTime, 60);
-          if (!(ev.startTime <= n.time && n.time < end)) return;
+          /* 終わりが始まりより前＝日をまたぐ予定（例 22:00〜翌02:00） */
+          var cross = !!ev.endTime && ev.endTime < ev.startTime;
+          if (ev.eventDate === n.yday) {
+            if (!(cross && n.time < ev.endTime)) return;
+          } else {
+            var end = cross ? '24:00' : (ev.endTime && ev.endTime > ev.startTime ? ev.endTime : addMin(ev.startTime, 60));
+            if (!(ev.startTime <= n.time && n.time < end)) return;
+          }
         }
         var who = (ev.participants || []).map(function (x) { return x.id; });
         if (!who.length && ev.participantIds) who = ev.participantIds.slice();
@@ -16254,9 +16264,18 @@
       /* 時刻のある予定（いま何をしているか）を先に、終日の予定を後に */
       Object.keys(map).forEach(function (id) { map[id].sort(function (x, y) { var ax = x.indexOf('終日') === 0, ay = y.indexOf('終日') === 0; return ax === ay ? (x < y ? -1 : x > y ? 1 : 0) : (ax ? 1 : -1); }); });
       nowMap = map;
-      renderUsers();
-    }).catch(function () { /* 今の予定が読めなくても名簿はそのまま出す */ });
+      if (!editingPhoneId) renderUsers(); /* 連絡先を書いている途中は描き直さない（保存・やめるの時に出る） */
+    }).catch(function () {
+      /* 読めない時は古い「今の予定」を残さない。名簿はそのまま出す */
+      nowMap = {};
+      if (!editingPhoneId) renderUsers();
+    });
   }
+  /* 開いたままでも5分ごとに「今の予定」を取り直す（名簿を見ている時だけ） */
+  setInterval(function () {
+    var sc = document.getElementById('screen-meibo');
+    if (sc && sc.classList.contains('is-active') && !document.hidden && users.length) loadNow();
+  }, 5 * 60 * 1000);
   function kanaOf(u) { return (u.kana || '').replace(/\s/g, ''); }
   function renderUsers() {
     var dep = $('mb-filter-dep').value, q = $('mb-filter-q').value.replace(/\s/g, '');
