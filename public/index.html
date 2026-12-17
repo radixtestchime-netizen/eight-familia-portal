@@ -4716,6 +4716,7 @@
     var syncedGoogleEventIds = {};
     rangePortalEvents.forEach(function (ev) {
       if (ev.googleEventId) syncedGoogleEventIds[ev.googleEventId] = true;
+      (ev.mergedGoogleEventIds || []).forEach(function (g) { if (g) syncedGoogleEventIds[g] = true; });
     });
     var eventsByDay = {};
     function pushEvent(dayKey, title, source, extra) {
@@ -5033,8 +5034,33 @@
       if (!r.ok) throw new Error('fetch_failed');
       return r.json();
     }).then(function (rows) {
-      portalEventsData = rows || [];
-    }).catch(function () { portalEventsData = []; });
+      /* 遅れて返った月・週の分で、先に切り替えたグループ週表示の予定を上書きしない */
+      if (calViewMode === 'group') return;
+      portalEventsData = dedupeCybozuMovedEvents(rows || []);
+    }).catch(function () { if (calViewMode !== 'group') portalEventsData = []; });
+  }
+
+  /* 2026-12-17 サイボウズから移した予定は、参加者ごとに本人の予定へ分けた
+   * （本人が直せる・消せるように）。同僚のカレンダーを重ねて見ていると、
+   * 全員参加の予定（年末年始など）が人数分並ぶので、件名・日時が同じ物は1件にまとめる。
+   * 自分の分があれば自分の分を残す（開いて直す・消すのが自分の予定になるように）。 */
+  var CYBOZU_MOVED_MARK = '（サイボウズから移した予定）';
+  function dedupeCybozuMovedEvents(rows) {
+    var meId = currentUser && currentUser._id;
+    var keep = {};
+    var out = [];
+    rows.forEach(function (ev) {
+      if (!ev || ev.isRedacted || String(ev.memo || '').indexOf(CYBOZU_MOVED_MARK) === -1) { out.push(ev); return; }
+      var key = [ev.title, ev.eventDate, ev.allDay ? 1 : 0, ev.startTime || '', ev.endTime || ''].join('|');
+      if (!(key in keep)) { keep[key] = out.length; out.push(ev); return; }
+      var kept = out[keep[key]];
+      var winner = (meId && ev.creatorId === meId && kept.creatorId !== meId) ? ev : kept;
+      var loser = winner === ev ? kept : ev;
+      /* 外した方のGoogleの予定番号も覚えておく（Google側から同じ予定が二重に出ないように） */
+      winner.mergedGoogleEventIds = (winner.mergedGoogleEventIds || []).concat(loser.mergedGoogleEventIds || [], loser.googleEventId ? [loser.googleEventId] : []);
+      out[keep[key]] = winner;
+    });
+    return out;
   }
 
   function loadGoogleCalendar() {
