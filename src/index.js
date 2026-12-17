@@ -1100,6 +1100,13 @@ function parseBulletinRow(r) {
  * 本番のD1へこちらから表や列を足せないため、初めて使う時にWorker自身が足す
  * （migration_052 と同じ中身。既にあれば何もしない。ensureStepLogColumn と同じ考え方）。 */
 var facilitySchemaReady = false;
+var googleEventTagSchemaReady = false;
+async function ensureGoogleEventTagSchema(env) {
+  if (googleEventTagSchemaReady) return;
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS google_event_tags (ownerId TEXT NOT NULL, googleEventId TEXT NOT NULL, tag TEXT NOT NULL, updatedBy TEXT, updatedAt TEXT, PRIMARY KEY (ownerId, googleEventId))').run();
+  googleEventTagSchemaReady = true;
+}
+
 async function ensureFacilitySchema(env) {
   if (facilitySchemaReady) return;
   try {
@@ -4382,6 +4389,33 @@ async function handleApi(pathname, request, env, authedUserId) {
     return json({ error: 'not_found' }, 404);
   }
 
+  /* 2026-12-17 Googleカレンダーの予定に、ポータルの種類（来客・会議など）を付ける・外す（おでん「押せるように・来客とかも付けられるように・他の人も」）。
+   * Googleの予定そのものは書き換えない（招待したお客様に更新メールが飛ばないように）。ポータルの中の印だけ。
+   * だれでも付けられる（他の人の予定もだれでも直せる、のポータルの決まりに合わせる）。 */
+  if (resource === 'google-event-tags' && request.method === 'POST' && !id) {
+    var gtBody = {};
+    try { gtBody = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+    var gtOwner = String(gtBody.ownerId || '');
+    var gtGid = String(gtBody.googleEventId || '');
+    var gtTag = gtBody.tag == null || gtBody.tag === '' ? null : String(gtBody.tag);
+    /* 画面の PORTAL_EVENT_TAGS と同じ種類だけ受け付ける */
+    var GT_ALLOWED = ['shukkin', 'yasumi', 'juyo', 'kaigi', 'raikyaku', 'gaishutsu', 'moshikomi', 'keiyaku', 'kinsho', 'keiyakukinsho', 'kanrichodaku',
+      'kessai', 'mokuketsu', 'shutcho', 'zaitaku', 'kaishoku', 'shiharai', 'shoho', 'saiho1', 'saiho2', 'saiho3', 'shoruikaishu', 'zanmu', 'kaimashi', 'routine', 'task'];
+    if (!gtOwner || !gtGid || gtGid.length > 1024 || (gtTag !== null && GT_ALLOWED.indexOf(gtTag) === -1)) return json({ error: 'invalid_request' }, 400);
+    var gtUser = await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(gtOwner).first();
+    if (!gtUser) return json({ error: 'not_found' }, 404);
+    await ensureGoogleEventTagSchema(env);
+    if (gtTag === null) {
+      await env.DB.prepare('DELETE FROM google_event_tags WHERE ownerId = ? AND googleEventId = ?').bind(gtOwner, gtGid).run();
+    } else {
+      await env.DB.prepare(
+        'INSERT INTO google_event_tags (ownerId, googleEventId, tag, updatedBy, updatedAt) VALUES (?, ?, ?, ?, ?) ' +
+        'ON CONFLICT(ownerId, googleEventId) DO UPDATE SET tag = excluded.tag, updatedBy = excluded.updatedBy, updatedAt = excluded.updatedAt'
+      ).bind(gtOwner, gtGid, gtTag, authedUserId, new Date().toISOString()).run();
+    }
+    return json({ ok: true, tag: gtTag });
+  }
+
   if (resource === 'calendar') {
     if (request.method === 'GET' && !id) {
       var calUrl = new URL(request.url);
@@ -4459,6 +4493,7 @@ async function handleApi(pathname, request, env, authedUserId) {
           id: ev.id,
           title: calHide ? '予定あり' : (ev.summary || '（無題の予定）'),
           isRedacted: calHide,
+          location: calHide ? '' : (ev.location || ''),
           start: (ev.start && (ev.start.dateTime || ev.start.date)) || null,
           end: (ev.end && (ev.end.dateTime || ev.end.date)) || null,
           allDay: !!(ev.start && ev.start.date && !ev.start.dateTime)
@@ -4530,7 +4565,8 @@ async function handleApi(pathname, request, env, authedUserId) {
                 title: ev.summary || '（無題の予定）',
                 start: (ev.start && (ev.start.dateTime || ev.start.date)) || null,
                 end: (ev.end && (ev.end.dateTime || ev.end.date)) || null,
-                allDay: !!(ev.start && ev.start.date && !ev.start.dateTime)
+                allDay: !!(ev.start && ev.start.date && !ev.start.dateTime),
+                location: ev.location || ''
               });
             });
           });
@@ -4625,6 +4661,16 @@ async function handleApi(pathname, request, env, authedUserId) {
         if (reconcileStmts.length) await env.DB.batch(reconcileStmts);
         if (reconcileGoneIds.length) await cleanupEventSocial(env, reconcileGoneIds);
       } catch (e) { /* 突き合わせに失敗しても予定取得自体は継続する */ }
+      /* 2026-12-17 Googleの予定にポータルで付けた種類（来客・会議など）を添える。Googleの予定そのものは触らない */
+      try {
+        await ensureGoogleEventTagSchema(env);
+        var gtRows = (await env.DB.prepare('SELECT googleEventId, tag FROM google_event_tags WHERE ownerId = ?').bind(viewUserId).all()).results || [];
+        if (gtRows.length) {
+          var gtMap = {};
+          gtRows.forEach(function (r) { gtMap[r.googleEventId] = r.tag; });
+          events.forEach(function (ev) { if (ev && !ev.isRedacted && gtMap[ev.id]) ev.tag = gtMap[ev.id]; });
+        }
+      } catch (e) { /* 種類が読めなくても予定は出す */ }
       return json({ connected: true, email: calUser.googleEmail, events: events, viewingUserId: viewUserId, viewingUserName: calUser.name, isSelf: viewUserId === authedUserId, privateGoogleEventIds: calPrivateGids });
     }
     if (request.method === 'DELETE' && !id) {

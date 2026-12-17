@@ -474,6 +474,7 @@
   .gw-ev-title { min-width: 0; max-width: 100%; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; letter-spacing: 0.01em; }
   .gw-ev.is-allday { background: var(--accent-soft); border-color: transparent; box-shadow: none; }
   .gw-ev.is-allday .gw-ev-time { color: var(--accent); font-weight: 700; }
+  .gw-ev.is-google.is-clickable { cursor: pointer; }
   .gw-ev.is-google { cursor: default; background: var(--surface); border-style: dotted; }
   .gw-ev-g { font-size: 10px; font-weight: 700; color: var(--text-muted); border: 1px solid var(--border); border-radius: 3px; padding: 0 3px; line-height: 1.3; }
   .gw-ev.is-redacted { background: var(--surface-sunken); border-style: dashed; box-shadow: none; color: var(--text-muted); }
@@ -1561,6 +1562,21 @@
         </div>
       </div>
     </section>
+
+    <div class="theme-modal-backdrop" id="gev-modal-backdrop" data-action="close-google-event-panel">
+      <div class="theme-modal" data-action="stop" style="width:420px;" role="dialog" aria-modal="true" aria-labelledby="gev-title">
+        <div class="theme-modal-head">
+          <h3 id="gev-title"></h3>
+          <button class="icon-btn" type="button" data-action="close-google-event-panel">閉じる</button>
+        </div>
+        <p id="gev-when" style="margin:0 0 4px; font-weight:600;"></p>
+        <p id="gev-location" style="margin:0 0 4px; color:var(--text-muted);"></p>
+        <p id="gev-owner" class="theme-modal-hint" style="margin:0 0 12px;"></p>
+        <p class="theme-modal-hint" style="margin:0 0 6px;">種類（押すと付く・もう一度押すと外れる。ポータルの中だけの印で、Googleカレンダーの中身は変わりません）</p>
+        <div id="gev-tag-picker" style="display:flex; flex-wrap:wrap; gap:6px; margin:2px 0 10px;"></div>
+        <p id="gev-msg" role="status" aria-live="polite" style="margin:0; min-height:1.4em; color:var(--text-muted);"></p>
+      </div>
+    </div>
 
     <div class="theme-modal-backdrop" id="cal-watch-modal-backdrop" data-action="stop">
       <div class="theme-modal" data-action="stop" style="width:360px;">
@@ -4597,6 +4613,76 @@
     lockBodyScroll();
   }
 
+  /* 2026-12-17 Googleの予定を押した時の小窓：中身を見せて、ポータルの種類（来客など）だけ付ける・外す */
+  function openGoogleEventPanel(ownerId, gid) {
+    var g = calGoogleEventIndex[ownerId + '|' + gid];
+    if (!g) return;
+    gevCurrent = g;
+    var whenText;
+    var s0 = String(g.start || ''), e0 = String(g.end || '');
+    if (g.allDay) {
+      var lastD = e0 ? calParseDateOnly(e0.slice(0, 10)) : calParseDateOnly(s0.slice(0, 10));
+      lastD = new Date(lastD.getFullYear(), lastD.getMonth(), lastD.getDate() - (e0 ? 1 : 0));
+      var lastKey = calYmd(lastD);
+      whenText = calShortDateLabel(s0.slice(0, 10)) + (lastKey > s0.slice(0, 10) ? '〜' + calShortDateLabel(lastKey) : '') + '　終日';
+    } else {
+      whenText = calShortDateLabel(s0.slice(0, 10)) + '　' + s0.slice(11, 16) + (e0 ? '〜' + (e0.slice(0, 10) !== s0.slice(0, 10) ? calShortDateLabel(e0.slice(0, 10)) + ' ' : '') + e0.slice(11, 16) : '');
+    }
+    document.getElementById('gev-title').textContent = g.title || '（無題の予定）';
+    document.getElementById('gev-when').textContent = whenText;
+    document.getElementById('gev-owner').textContent = (g.ownerName || '') + 'さんのGoogleカレンダー';
+    var locEl = document.getElementById('gev-location');
+    locEl.textContent = g.location ? '場所：' + g.location : '';
+    locEl.style.display = g.location ? 'block' : 'none';
+    document.getElementById('gev-msg').textContent = '';
+    renderGoogleEventTagPicker(g.tag);
+    var backdrop = document.getElementById('gev-modal-backdrop');
+    if (backdrop) backdrop.classList.add('is-open');
+    lockBodyScroll();
+  }
+  function renderGoogleEventTagPicker(selectedKey) {
+    var box = document.getElementById('gev-tag-picker');
+    if (!box) return;
+    box.innerHTML = PORTAL_EVENT_TAGS.map(function (t) {
+      var textColor = calendarColorTextColor(t.color);
+      var borderStyle = relLuminance(t.color) > 0.5 ? ' border:1px solid var(--border);' : '';
+      return '<button type="button" class="pe-tag-pill' + (t.key === selectedKey ? ' is-active' : '') + '" aria-pressed="' + (t.key === selectedKey ? 'true' : 'false') +
+        '" style="background:' + t.color + '; color:' + textColor + ';' + borderStyle + '" data-action="gev-set-tag" data-tag="' + esc(t.key) + '">' + esc(t.label) + '</button>';
+    }).join('');
+  }
+  function setGoogleEventTag(key) {
+    var g = gevCurrent;
+    if (!g || g.saving || !PORTAL_EVENT_TAGS_BY_KEY[key]) return;
+    var next = (g.tag === key) ? null : key; // 同じ種類をもう一度押すと外す
+    var msg = document.getElementById('gev-msg');
+    g.saving = true;
+    if (msg) msg.textContent = '保存しています…';
+    fetch('/api/google-event-tags', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ownerId: g.ownerId, googleEventId: g.gid, tag: next })
+    }).then(function (r) {
+      if (!r.ok) throw new Error('save_failed');
+      return r.json();
+    }).then(function () {
+      g.saving = false;
+      g.tag = next;
+      if (gevCurrent === g) { // 保存の間に別の予定を開いていたら、その小窓は書き換えない
+        renderGoogleEventTagPicker(next);
+        if (msg) msg.textContent = next ? '「' + PORTAL_EVENT_TAGS_BY_KEY[next].label + '」を付けました' : '種類を外しました';
+      }
+      loadGoogleCalendar();
+    }).catch(function () {
+      g.saving = false;
+      if (gevCurrent === g && msg) msg.textContent = '保存できませんでした。少し待ってからもう一度押してください。';
+    });
+  }
+  function closeGoogleEventPanel() {
+    var backdrop = document.getElementById('gev-modal-backdrop');
+    if (backdrop) backdrop.classList.remove('is-open');
+    gevCurrent = null;
+    unlockBodyScroll();
+  }
+
   function closeCalWatchPanel() {
     var backdrop = document.getElementById('cal-watch-modal-backdrop');
     if (backdrop) backdrop.classList.remove('is-open');
@@ -4716,6 +4802,7 @@
        googleEventIdでGoogle側イベントIDを特定し、Google側から来た方は除外して
        常にポータル側のチップ（編集可能）だけを1つ表示する。 */
     var syncedGoogleEventIds = {};
+    calGoogleEventIndex = {};
     rangePortalEvents.forEach(function (ev) {
       if (ev.googleEventId) syncedGoogleEventIds[ev.googleEventId] = true;
       (ev.mergedGoogleEventIds || []).forEach(function (g) { if (g) syncedGoogleEventIds[g] = true; });
@@ -4749,7 +4836,7 @@
      * 情報も持っているため、日をまたぐ予定（出張・連泊など）は、該当する
      * 日すべてにわたる1本の帯として扱う。終日予定はGoogle側の仕様で終了日が
      * 「翌日」を指す（排他的）ため、実際の最終日は1日前として扱う。 */
-    function pushEventSpan(ev, title, source) {
+    function pushEventSpan(ev, title, source, ownerId, ownerName) {
       if (!ev.start) return;
       var startDay = calParseDateOnly(ev.start);
       var lastDay = startDay;
@@ -4766,18 +4853,23 @@
        * チップ・帯に持たせる（ev.start は "...T10:00:00+09:00" のような
        * 文字列なので、日付部分の直後10文字目から5文字がそのまま時刻）。 */
       var evStartTime = (!ev.allDay && typeof ev.start === 'string' && ev.start.length >= 16) ? ev.start.slice(11, 16) : null;
-      addSpanOrChip(startDay, lastDay, title, source, { allDay: !!ev.allDay, startTime: evStartTime });
+      var gExtra = { allDay: !!ev.allDay, startTime: evStartTime };
+      if (source === 'google' && ownerId && ev.id && !ev.isRedacted) {
+        gExtra.gid = ev.id; gExtra.ownerId = ownerId; gExtra.tag = ev.tag || null;
+        calGoogleEventIndex[ownerId + '|' + ev.id] = { gid: ev.id, ownerId: ownerId, ownerName: ownerName || '', title: ev.title, start: ev.start, end: ev.end, allDay: !!ev.allDay, location: ev.location || '', tag: ev.tag || null };
+      }
+      addSpanOrChip(startDay, lastDay, title, source, gExtra);
     }
     if (selfResult.connected) {
       (selfResult.events || []).forEach(function (ev) {
         if (!ev.start || syncedGoogleEventIds[ev.id]) return;
-        pushEventSpan(ev, multiPerson ? ('(自分) ' + ev.title) : ev.title, 'google');
+        pushEventSpan(ev, multiPerson ? ('(自分) ' + ev.title) : ev.title, 'google', selfResult.viewingUserId || (currentUser && currentUser._id), (currentUser && currentUser.name) || '');
       });
     }
     otherResults.forEach(function (r) {
       (r.events || []).forEach(function (ev) {
         if (!ev.start || syncedGoogleEventIds[ev.id]) return;
-        pushEventSpan(ev, '(' + (r.viewingUserName || '') + ') ' + ev.title, 'google');
+        pushEventSpan(ev, '(' + (r.viewingUserName || '') + ') ' + ev.title, 'google', r.viewingUserId, r.viewingUserName || '');
       });
     });
     /* ポータル内で「期間指定（連日）」として作成した予定は、そもそも1日ごとに
@@ -4951,6 +5043,14 @@
             : '';
           return '<span class="cal-chip' + (chipColor ? '' : ' is-amber') + ' is-clickable"' + chipStyle + ' data-action="open-portal-event" data-id="' + esc(ev.id) + '">' + tagBadgeHtml + calEventTimeLabel(ev) + esc(ev.title) + '</span>';
         }
+        if (ev.source === 'google' && ev.gid) {
+          var gTagInfo = ev.tag ? PORTAL_EVENT_TAGS_BY_KEY[ev.tag] : null;
+          var gStyle = gTagInfo ? ' style="background:' + softTone(gTagInfo.color) + '; color:var(--accent);"' : '';
+          var gBadge = gTagInfo
+            ? '<span class="cal-chip-tag" style="background:' + gTagInfo.color + '; color:' + calendarColorTextColor(gTagInfo.color) + ';' + (relLuminance(gTagInfo.color) > 0.5 ? ' border:1px solid var(--border);' : '') + '">' + esc(gTagInfo.label) + '</span>'
+            : '';
+          return '<span class="cal-chip is-clickable"' + gStyle + ' data-action="open-google-event" data-owner="' + esc(ev.ownerId) + '" data-gid="' + esc(ev.gid) + '">' + gBadge + calEventTimeLabel(ev) + esc(ev.title) + '</span>';
+        }
         return '<span class="cal-chip">' + calEventTimeLabel(ev) + esc(ev.title) + '</span>';
       }).join('');
       var rowIdxForCell = Math.floor((startWeekday + dIdx) / 7);
@@ -5004,6 +5104,7 @@
         var width = endRect.right - startRect.left;
         var top = spacerRect.top - gridRect.top + lane * CAL_BAR_ROW_H;
         var chipColor = null;
+        if (ev.source === 'google' && ev.tag && PORTAL_EVENT_TAGS_BY_KEY[ev.tag]) chipColor = PORTAL_EVENT_TAGS_BY_KEY[ev.tag].color;
         if (ev.source === 'portal') {
           var tagInfo2 = ev.tag ? PORTAL_EVENT_TAGS_BY_KEY[ev.tag] : null;
           chipColor = tagInfo2 ? tagInfo2.color : null;
@@ -5018,8 +5119,10 @@
         var leftRadius = seg.isTrueStart ? '7px' : '0';
         var rightRadius = seg.isTrueEnd ? '7px' : '0';
         var radius = leftRadius + ' ' + rightRadius + ' ' + rightRadius + ' ' + leftRadius;
-        var clickAttrs = (ev.source === 'portal' && ev.id) ? (' data-action="open-portal-event" data-id="' + esc(ev.id) + '"') : '';
-        html += '<div class="cal-event-bar' + (clickAttrs ? ' is-clickable' : '') + '" style="left:' + left + 'px; top:' + top + 'px; width:' + width + 'px; background:' + bg + '; color:' + fg + '; border-radius:' + radius + ';' + borderStyle + '"' + clickAttrs + '>' + (seg.isTrueStart ? calEventTimeLabel(ev) : '') + esc(ev.title) + '</div>';
+        var clickAttrs = (ev.source === 'portal' && ev.id) ? (' data-action="open-portal-event" data-id="' + esc(ev.id) + '"')
+          : ((ev.source === 'google' && ev.gid) ? (' data-action="open-google-event" data-owner="' + esc(ev.ownerId) + '" data-gid="' + esc(ev.gid) + '"') : '');
+        var barTag = (ev.source === 'google' && ev.tag) ? PORTAL_EVENT_TAGS_BY_KEY[ev.tag] : null;
+        html += '<div class="cal-event-bar' + (clickAttrs ? ' is-clickable' : '') + '" style="left:' + left + 'px; top:' + top + 'px; width:' + width + 'px; background:' + bg + '; color:' + fg + '; border-radius:' + radius + ';' + borderStyle + '"' + clickAttrs + '>' + (seg.isTrueStart ? calEventTimeLabel(ev) : '') + (barTag && seg.isTrueStart ? '［' + esc(barTag.label) + '］' : '') + esc(ev.title) + '</div>';
       });
     });
     layer.innerHTML = html;
@@ -5157,7 +5260,7 @@
     { key: 'routine', label: 'ルーティーン', color: '#8e44ad' },
     { key: 'task', label: 'タスク', color: '#ffffff' }
   ];
-  var PORTAL_EVENT_TAGS_BY_KEY = {};
+  var PORTAL_EVENT_TAGS_BY_KEY = Object.create(null);
   PORTAL_EVENT_TAGS.forEach(function (t) { PORTAL_EVENT_TAGS_BY_KEY[t.key] = t; });
 
   function renderTagPicker(selectedKey, readOnly) {
@@ -6193,6 +6296,8 @@
   var calGroupKey = null;
   var calGroupReqSeq = 0;
   var calGroupGoogleByUser = {};
+  var calGoogleEventIndex = {};
+  var gevCurrent = null;
 
   function calGroupOptions() {
     var opts = PARTICIPANT_GROUPS.map(function (g) { return { key: g.key, label: g.label, match: g.match }; });
@@ -6297,6 +6402,7 @@
       if (seq !== calGroupReqSeq || calViewMode !== 'group') return; // 後から押した方を優先
       portalEventsData = res[0] || [];
       calGroupGoogleByUser = {};
+      calGoogleEventIndex = {};
       (res[2] || []).forEach(function (g) { calGroupGoogleByUser[g.userId] = g.events; });
       renderCalendarGroup(opt, members, days, res[0] === null);
     });
@@ -6348,9 +6454,12 @@
     var isAll = !!ev.allDay;
     var timeText = isAll ? '終日' : ev.startTime;
     var title = ev.title || '（無題の予定）';
-    return '<span class="gw-ev is-google' + (isAll ? ' is-allday' : '') + (title === '予定あり' ? ' is-redacted' : '') +
-      '" data-action="cal-gw-google" title="' + esc((timeText ? timeText + (ev.endTime ? '〜' + ev.endTime : '') + ' ' : '') + title + '（Googleカレンダーの予定）') + '">' +
-      '<span class="gw-ev-head">' + (timeText ? '<span class="gw-ev-time">' + esc(timeText) + '</span>' : '') + '<span class="gw-ev-g">G</span></span>' +
+    var tag = ev.tag ? PORTAL_EVENT_TAGS_BY_KEY[ev.tag] : null;
+    var tagHtml = tag ? '<span class="gw-ev-tag" style="background:color-mix(in srgb, ' + tag.color + ' 14%, var(--surface)); color:color-mix(in srgb, ' + tag.color + ' 45%, var(--text)); box-shadow: inset 0 0 0 1px color-mix(in srgb, ' + tag.color + ' 38%, var(--surface));">' + esc(tag.label) + '</span>' : '';
+    var act = ev.gid ? ' is-clickable" data-action="open-google-event" data-owner="' + esc(ev.ownerId) + '" data-gid="' + esc(ev.gid) + '"' : '" data-action="cal-gw-google"';
+    return '<span class="gw-ev is-google' + (isAll ? ' is-allday' : '') + (ev.gid ? '' : ' is-redacted') + act +
+      ' title="' + esc((timeText ? timeText + (ev.endTime ? '〜' + ev.endTime : '') + ' ' : '') + title + '（Googleカレンダーの予定）') + '">' +
+      '<span class="gw-ev-head">' + (timeText ? '<span class="gw-ev-time">' + esc(timeText) + '</span>' : '') + tagHtml + '<span class="gw-ev-g">G</span></span>' +
       '<span class="gw-ev-title">' + esc(title) + '</span></span>';
   }
   /* その人のGoogleの予定のうち、key の日にかかる物（ポータルの予定とつながっている物は除く） */
@@ -6370,7 +6479,12 @@
       if (key < sKey || key > eKey) return;
       var st = (!ev.allDay && String(ev.start).length >= 16) ? String(ev.start).slice(11, 16) : '';
       var en = (!ev.allDay && ev.end && String(ev.end).length >= 16) ? String(ev.end).slice(11, 16) : '';
-      out.push({ title: ev.title, allDay: !!ev.allDay, startTime: (key === sKey) ? st : '', endTime: (key === eKey) ? en : '', isGoogle: true });
+      if (!ev.isRedacted) {
+        var gu = findUser(userId);
+        calGoogleEventIndex[userId + '|' + ev.id] = { gid: ev.id, ownerId: userId, ownerName: (gu && gu.name) || '', title: ev.title, start: ev.start, end: ev.end, allDay: !!ev.allDay, location: ev.location || '', tag: ev.tag || null };
+      }
+      out.push({ title: ev.title, allDay: !!ev.allDay, startTime: (key === sKey) ? st : '', endTime: (key === eKey) ? en : '', isGoogle: true,
+        gid: ev.isRedacted ? null : ev.id, ownerId: userId, tag: ev.isRedacted ? null : (ev.tag || null) });
     });
     return out;
   }
@@ -6400,7 +6514,7 @@
 
     /* 案内は表の上に置く（下だと30人ぶん流した先で気づかれない） */
     var html = failed ? '<p class="gw-note is-error">予定を読み込めませんでした。少し待ってから開き直してください。</p>'
-      : (!opt.isFacility ? '<div class="gw-note"><input type="checkbox" class="gw-note-toggle" id="gw-note-toggle" aria-label="案内を全部表示する"><p class="gw-note-text"><span>ポータルの予定と、Googleカレンダーの予定（「G」の印）を表示しています。Googleの予定は、Googleカレンダーで直してください。</span><span>空いている所を押すと、その日・その人を参加者に入れて予定を追加できます。</span><span>予定はつかんで別の日へ動かせます。見出しの右端をドラッグすると列の幅を変えられます（ダブルクリックで元に戻す）。</span></p><label class="gw-note-more" for="gw-note-toggle"></label></div>' : '');
+      : (!opt.isFacility ? '<div class="gw-note"><input type="checkbox" class="gw-note-toggle" id="gw-note-toggle" aria-label="案内を全部表示する"><p class="gw-note-text"><span>ポータルの予定と、Googleカレンダーの予定（「G」の印）を表示しています。Googleの予定は押すと「来客」などの種類を付けられます（中身はGoogleカレンダーで直します）。</span><span>空いている所を押すと、その日・その人を参加者に入れて予定を追加できます。</span><span>予定はつかんで別の日へ動かせます。見出しの右端をドラッグすると列の幅を変えられます（ダブルクリックで元に戻す）。</span></p><label class="gw-note-more" for="gw-note-toggle"></label></div>' : '');
     html += '<div class="cal-gw-scroll"><table class="cal-gw"><colgroup><col class="gw-name-col">' +
       dayKeys.map(function () { return '<col>'; }).join('') + '</colgroup><thead><tr>' +
       '<th class="gw-name" scope="col">' + esc(opt.isFacility ? '施設' : (opt.label + '　' + rows.length + '人')) + '</th>';
@@ -15642,6 +15756,9 @@
     }
     else if (action === 'open-cal-watch-panel') { openCalWatchPanel(); }
     else if (action === 'close-cal-watch-panel') { closeCalWatchPanel(); }
+    else if (action === 'open-google-event') { openGoogleEventPanel(el.dataset.owner, el.dataset.gid); }
+    else if (action === 'gev-set-tag') { setGoogleEventTag(el.dataset.tag); }
+    else if (action === 'close-google-event-panel') { closeGoogleEventPanel(); }
     else if (action === 'cal-watch-group-toggle') { toggleCalWatchGroup(el.dataset.group, el.dataset.checked === '1'); }
     else if (action === 'open-event-panel') { openNewPortalEvent(); }
     else if (action === 'new-event-on-date') { openNewPortalEvent(el.dataset.date); }
