@@ -11829,7 +11829,7 @@
 
   function myosokuLinkCell(assetId) {
     if (!assetId) return '';
-    return '<a href="/files/' + esc(assetId) + '" target="_blank" rel="noopener">PDFを開く</a>';
+    return '<a href="/files/' + esc(assetId) + '" target="_blank" rel="noopener" class="wf-file-preview-link" data-name="PDF" data-ctype="application/pdf">PDFを開く</a>';
   }
 
   function renderSaleListTable() {
@@ -12884,7 +12884,7 @@
         tBadge('申込状況', v.applicationStatus, '') +
         tDate('退去日', v.moveOutDate) +
         tDate('入居可能日', v.moveInAvailableDate) +
-        tCell('募集図面', v.floorPlanAssetId ? '<a href="/files/' + esc(v.floorPlanAssetId) + '" target="_blank" rel="noopener">PDFを開く</a>' : '') +
+        tCell('募集図面', v.floorPlanAssetId ? '<a href="/files/' + esc(v.floorPlanAssetId) + '" target="_blank" rel="noopener" class="wf-file-preview-link" data-name="募集図面" data-ctype="application/pdf">PDFを開く</a>' : '') +
         tMemo('キーボックス場所', v.keyBoxLocation) +
         tMemo('キーボックスNo.', v.keyBoxNumber) +
         tMemo('キャンペーン情報', v.campaignInfo) +
@@ -13648,7 +13648,7 @@
     el.innerHTML = '添付ファイル ' + taskFileNames.length + '個：' + taskFileNames.map(function (f, idx) {
       if (f && typeof f === 'object' && f.id) {
         return '<span style="display:inline-flex; align-items:center; gap:3px;">' +
-          '<a href="/files/taskfile/' + esc(f.id) + '" target="_blank" rel="noopener">' + esc(f.name || 'ファイル') + '</a>' +
+          '<a href="/files/taskfile/' + esc(f.id) + '" target="_blank" rel="noopener" class="wf-file-preview-link" data-name="' + esc(f.name || 'ファイル') + '" data-ctype="' + esc(f.contentType || '') + '">' + esc(f.name || 'ファイル') + '</a>' +
           '<button type="button" class="chip-remove" data-action="task-file-remove" data-idx="' + idx + '">×</button></span>';
       }
       /* 以前の仕様で作られた、ファイル名の文字列だけが保存されているタスク
@@ -14003,7 +14003,7 @@
       if (sizeLabel) metaParts.push(sizeLabel);
       if (f.createdAt) metaParts.push(String(f.createdAt).slice(0, 10));
       return '<div class="wiki-file-row">' +
-        '<div><a href="/files/wiki/' + esc(f.id) + '" target="_blank" rel="noopener">' + esc(f.fileName || 'ファイル') + '</a>' +
+        '<div><a href="/files/wiki/' + esc(f.id) + '" target="_blank" rel="noopener" class="wf-file-preview-link" data-name="' + esc(f.fileName || 'ファイル') + '" data-ctype="' + esc(f.contentType || '') + '">' + esc(f.fileName || 'ファイル') + '</a>' +
         '<div class="wiki-file-meta">' + esc(metaParts.join('　')) + '</div></div>' +
         (wikiCanManage ? '<button type="button" class="wiki-file-delete" data-action="wiki-delete-file" data-id="' + esc(f.id) + '">削除</button>' : '') +
         '</div>';
@@ -15687,6 +15687,19 @@
   }
 
   var filePreviewHistoryPushed = false;
+  /* 画面の中で見せられる種類か（サーバーの SAFE_INLINE_CONTENT_TYPES と同じ：画像・PDFだけ）。
+   * 種類の情報が無い古い添付は、ファイル名の拡張子で決める。 */
+  function filePreviewKind(ctype, name) {
+    var t = (ctype || '').split(';')[0].trim().toLowerCase();
+    if (t === 'application/pdf') return 'pdf';
+    if (['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/bmp'].indexOf(t) !== -1) return 'image';
+    if (t) return '';
+    var ext = (String(name || '').match(/\.([a-z0-9]+)$/i) || [])[1];
+    ext = (ext || '').toLowerCase();
+    if (ext === 'pdf') return 'pdf';
+    if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'].indexOf(ext) !== -1) return 'image';
+    return '';
+  }
   function isMobilePreview() {
     return window.matchMedia('(max-width: 768px), (pointer: coarse)').matches;
   }
@@ -15695,13 +15708,15 @@
     filePreviewHistoryPushed = false;
     closeFilePreview(true);
   });
-  /* ワークフローの添付「プレビュー」：パソコンは今まで通り別タブで大きく開く（12/15 要望）。
+  /* ワークフロー・タスク・Wiki・掲示板・予定・物件PDF・募集図面の添付：パソコンは今まで通り別タブで大きく開く（12/15 要望）。
    * 携帯は別タブだと閉じる手段が無いので、アプリ内の全画面で開き「✕ 閉じる」を出す（12/17 要望）。 */
   document.addEventListener('click', function (e) {
     var a = e.target.closest && e.target.closest('a.wf-file-preview-link');
     if (!a || !isMobilePreview()) return;
+    var kind = filePreviewKind(a.dataset.ctype || '', a.dataset.name || '');
+    if (!kind) return; /* Word・Excel・HEICなどは画面に出せないので、今まで通りダウンロード */
     e.preventDefault();
-    openFilePreview(a.getAttribute('href'), a.dataset.name || '', a.dataset.ctype || '');
+    openFilePreview(a.getAttribute('href'), a.dataset.name || '', kind === 'pdf' ? 'application/pdf' : 'image/*');
   });
 
   function closeFilePreview(fromPopstate) {
@@ -16292,7 +16307,7 @@
     }).then(function (p) {
       var canEdit = me && (p.authorId === me.id || isAdmin());
       var files = (p.files || []).map(function (f) {
-        return '<li><a href="/files/bulletin/' + encodeURIComponent(f.id) + '" target="_blank" rel="noopener">' + h(f.name) + '</a><small>' + h(size(f.size)) + '</small></li>';
+        return '<li><a href="/files/bulletin/' + encodeURIComponent(f.id) + '" target="_blank" rel="noopener" class="wf-file-preview-link" data-name="' + h(f.name) + '" data-ctype="' + h(f.contentType || '') + '">' + h(f.name) + '</a><small>' + h(size(f.size)) + '</small></li>';
       }).join('');
       var edited = p.updatedAt && p.createdAt && p.updatedAt.slice(0, 16) !== p.createdAt.slice(0, 16) && String(p.source || '').indexOf('cybozu') !== 0;
       $('bb-detail-body').innerHTML =
@@ -16412,7 +16427,7 @@
       var isAdm = isAdmin();
       $('pe-files').innerHTML = socData.files.length ? socData.files.map(function (f) {
         var canDel = me && (f.uploadedBy === me.id || socData.creatorId === me.id || isAdm);
-        return '<li><a href="/files/eventfile/' + encodeURIComponent(f.id) + '" target="_blank" rel="noopener">' + h(f.fileName) + '</a><small>' + h(size(f.size)) + '・' + h(f.uploadedByName || '') + '</small>' +
+        return '<li><a href="/files/eventfile/' + encodeURIComponent(f.id) + '" target="_blank" rel="noopener" class="wf-file-preview-link" data-name="' + h(f.fileName) + '" data-ctype="' + h(f.contentType || '') + '">' + h(f.fileName) + '</a><small>' + h(size(f.size)) + '・' + h(f.uploadedByName || '') + '</small>' +
           (canDel ? '<button class="btn-text mb-small" type="button" data-soc="delfile" data-id="' + h(f.id) + '">外す</button>' : '') + '</li>';
       }).join('') : '<li><small>ありません</small></li>';
       $('pe-comments').innerHTML = socData.comments.map(function (c) {
