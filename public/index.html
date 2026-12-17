@@ -474,6 +474,8 @@
   .gw-ev-title { min-width: 0; max-width: 100%; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; letter-spacing: 0.01em; }
   .gw-ev.is-allday { background: var(--accent-soft); border-color: transparent; box-shadow: none; }
   .gw-ev.is-allday .gw-ev-time { color: var(--accent); font-weight: 700; }
+  .gw-ev.is-google { cursor: default; background: var(--surface); border-style: dotted; }
+  .gw-ev-g { font-size: 10px; font-weight: 700; color: var(--text-muted); border: 1px solid var(--border); border-radius: 3px; padding: 0 3px; line-height: 1.3; }
   .gw-ev.is-redacted { background: var(--surface-sunken); border-style: dashed; box-shadow: none; color: var(--text-muted); }
   .gw-ev.is-redacted .gw-ev-title { font-weight: 500; }
   .gw-empty { padding: 36px 20px; text-align: center; font-size: 12.5px; color: var(--text-faint); }
@@ -6190,6 +6192,7 @@
   var CAL_GROUP_STORAGE_KEY = 'portalCalGroupKey';
   var calGroupKey = null;
   var calGroupReqSeq = 0;
+  var calGroupGoogleByUser = {};
 
   function calGroupOptions() {
     var opts = PARTICIPANT_GROUPS.map(function (g) { return { key: g.key, label: g.label, match: g.match }; });
@@ -6269,15 +6272,32 @@
     var seq = ++calGroupReqSeq;
     /* 表の枠は先に出しておく（読み込みの間に前の週の表が残らないように見出しだけ更新） */
     calShowGroupFrame(opt);
+    /* 2026-12-17 Googleカレンダーにだけある予定もグループ週に出す（ファミライフ 渡邉さん「Googleの予定がポータルに出ない」）。
+     * 連携している人だけ、その週の分を /api/calendar で読む（自分は他のカレンダーも、同僚は primary だけ・非公開は「予定あり」＝サーバー側の決まりのまま）。 */
+    var gwStart = new Date(days[0].getFullYear(), days[0].getMonth(), days[0].getDate());
+    var gwLast = days[days.length - 1];
+    var gwEnd = new Date(gwLast.getFullYear(), gwLast.getMonth(), gwLast.getDate() + 1);
+    var selfIdForGw = currentUser && currentUser._id;
+    var gwGoogleFetches = members.filter(function (u) { return u && u.googleConnectedAt; }).map(function (u) {
+      var gq = { timeMin: gwStart.toISOString(), timeMax: gwEnd.toISOString() };
+      if (u._id !== selfIdForGw) gq.viewUserId = u._id;
+      return fetch('/api/calendar?' + new URLSearchParams(gq).toString()).then(function (r) {
+        return r.ok ? r.json() : null;
+      }).then(function (d) { return { userId: u._id, events: (d && d.connected && Array.isArray(d.events)) ? d.events : [] }; })
+        .catch(function () { return { userId: u._id, events: [] }; });
+    });
     return Promise.all([
       fetch('/api/portal-events?' + qs.toString()).then(function (r) {
         if (!r.ok) throw new Error('fetch_failed');
         return r.json();
       }).catch(function () { return null; }),
-      loadFacilities()
+      loadFacilities(),
+      Promise.all(gwGoogleFetches)
     ]).then(function (res) {
       if (seq !== calGroupReqSeq || calViewMode !== 'group') return; // 後から押した方を優先
       portalEventsData = res[0] || [];
+      calGroupGoogleByUser = {};
+      (res[2] || []).forEach(function (g) { calGroupGoogleByUser[g.userId] = g.events; });
       renderCalendarGroup(opt, members, days, res[0] === null);
     });
   }
@@ -6323,6 +6343,38 @@
       '<span class="gw-ev-title">' + esc(title) + '</span></button>';
   }
 
+  /* Googleカレンダー由来の予定の札（ポータルでは直せないので、押しても動かしても何も起きない・data-id を持たせない） */
+  function calGroupGoogleHtml(ev) {
+    var isAll = !!ev.allDay;
+    var timeText = isAll ? '終日' : ev.startTime;
+    var title = ev.title || '（無題の予定）';
+    return '<span class="gw-ev is-google' + (isAll ? ' is-allday' : '') + (title === '予定あり' ? ' is-redacted' : '') +
+      '" data-action="cal-gw-google" title="' + esc((timeText ? timeText + (ev.endTime ? '〜' + ev.endTime : '') + ' ' : '') + title + '（Googleカレンダーの予定）') + '">' +
+      '<span class="gw-ev-head">' + (timeText ? '<span class="gw-ev-time">' + esc(timeText) + '</span>' : '') + '<span class="gw-ev-g">G</span></span>' +
+      '<span class="gw-ev-title">' + esc(title) + '</span></span>';
+  }
+  /* その人のGoogleの予定のうち、key の日にかかる物（ポータルの予定とつながっている物は除く） */
+  function calGroupGoogleForDay(userId, key, synced) {
+    var list = calGroupGoogleByUser[userId] || [];
+    var out = [];
+    list.forEach(function (ev) {
+      if (!ev || !ev.start || synced[ev.id]) return;
+      var sKey = String(ev.start).slice(0, 10);
+      var eKey = ev.end ? String(ev.end).slice(0, 10) : sKey;
+      if (ev.allDay) {
+        /* 終日はGoogleの決まりで終わりの日が翌日（含まない） */
+        if (eKey > sKey) { var ed = calParseDateOnly(eKey); eKey = calYmd(new Date(ed.getFullYear(), ed.getMonth(), ed.getDate() - 1)); }
+      } else if (eKey > sKey && String(ev.end).slice(11, 16) === '00:00') {
+        var ed2 = calParseDateOnly(eKey); eKey = calYmd(new Date(ed2.getFullYear(), ed2.getMonth(), ed2.getDate() - 1));
+      }
+      if (key < sKey || key > eKey) return;
+      var st = (!ev.allDay && String(ev.start).length >= 16) ? String(ev.start).slice(11, 16) : '';
+      var en = (!ev.allDay && ev.end && String(ev.end).length >= 16) ? String(ev.end).slice(11, 16) : '';
+      out.push({ title: ev.title, allDay: !!ev.allDay, startTime: (key === sKey) ? st : '', endTime: (key === eKey) ? en : '', isGoogle: true });
+    });
+    return out;
+  }
+
   function renderCalendarGroup(opt, members, days, failed) {
     calShowGroupFrame(opt);
     var wrap = document.getElementById('cal-group-wrap');
@@ -6337,13 +6389,18 @@
       for (var hk in h) holidaysMap[hk] = h[hk];
     });
     var dayKeys = days.map(calYmd);
+    var gwSynced = {};
+    portalEventsData.forEach(function (ev) {
+      if (ev && ev.googleEventId) gwSynced[ev.googleEventId] = true;
+      ((ev && ev.mergedGoogleEventIds) || []).forEach(function (g) { if (g) gwSynced[g] = true; });
+    });
     var rows = opt.isFacility
       ? facilitiesData.map(function (f) { return { kind: 'facility', id: f.id, name: f.name }; })
       : members.map(function (u) { return { kind: 'user', id: u._id, name: u.name || '', sub: u.department || '', isSelf: u._id === selfId }; });
 
     /* 案内は表の上に置く（下だと30人ぶん流した先で気づかれない） */
     var html = failed ? '<p class="gw-note is-error">予定を読み込めませんでした。少し待ってから開き直してください。</p>'
-      : (!opt.isFacility ? '<div class="gw-note"><input type="checkbox" class="gw-note-toggle" id="gw-note-toggle" aria-label="案内を全部表示する"><p class="gw-note-text"><span>ポータルで登録した予定を表示しています（Googleカレンダーだけにある予定は、日・週・月の表示で確認できます）。</span><span>空いている所を押すと、その日・その人を参加者に入れて予定を追加できます。</span><span>予定はつかんで別の日へ動かせます。見出しの右端をドラッグすると列の幅を変えられます（ダブルクリックで元に戻す）。</span></p><label class="gw-note-more" for="gw-note-toggle"></label></div>' : '');
+      : (!opt.isFacility ? '<div class="gw-note"><input type="checkbox" class="gw-note-toggle" id="gw-note-toggle" aria-label="案内を全部表示する"><p class="gw-note-text"><span>ポータルの予定と、Googleカレンダーの予定（「G」の印）を表示しています。Googleの予定は、Googleカレンダーで直してください。</span><span>空いている所を押すと、その日・その人を参加者に入れて予定を追加できます。</span><span>予定はつかんで別の日へ動かせます。見出しの右端をドラッグすると列の幅を変えられます（ダブルクリックで元に戻す）。</span></p><label class="gw-note-more" for="gw-note-toggle"></label></div>' : '');
     html += '<div class="cal-gw-scroll"><table class="cal-gw"><colgroup><col class="gw-name-col">' +
       dayKeys.map(function () { return '<col>'; }).join('') + '</colgroup><thead><tr>' +
       '<th class="gw-name" scope="col">' + esc(opt.isFacility ? '施設' : (opt.label + '　' + rows.length + '人')) + '</th>';
@@ -6377,7 +6434,8 @@
         html += '<td class="gw-cell' + (weekend ? ' is-weekend' : '') + (d.getDay() === 6 ? ' is-sat' : '') + (d.getDay() === 0 ? ' is-sun' : '') + (holidaysMap[key] ? ' is-holiday' : '') + (key === todayKey ? ' is-today' : '') +
           '" data-action="cal-gw-new" data-date="' + key + '" data-kind="' + row.kind + '" data-id="' + esc(row.id) + '"' +
           ' title="' + esc(row.name + '　' + calShortDateLabel(key) + 'に予定を追加') + '">' +
-          calSortEventsForCell(evs).map(calGroupEventHtml).join('') + '</td>';
+          calSortEventsForCell(evs.concat(row.kind === 'user' ? calGroupGoogleForDay(row.id, key, gwSynced) : []))
+            .map(function (ev) { return ev.isGoogle ? calGroupGoogleHtml(ev) : calGroupEventHtml(ev); }).join('') + '</td>';
       });
       html += '</tr>';
     });
