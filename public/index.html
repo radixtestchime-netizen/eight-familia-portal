@@ -4863,12 +4863,14 @@
     if (selfResult.connected) {
       (selfResult.events || []).forEach(function (ev) {
         if (!ev.start || syncedGoogleEventIds[ev.id]) return;
+        if (calGoogleDupOfPortal(selfResult.viewingUserId || (currentUser && currentUser._id), ev, rangePortalEvents)) return;
         pushEventSpan(ev, multiPerson ? ('(自分) ' + ev.title) : ev.title, 'google', selfResult.viewingUserId || (currentUser && currentUser._id), (currentUser && currentUser.name) || '');
       });
     }
     otherResults.forEach(function (r) {
       (r.events || []).forEach(function (ev) {
         if (!ev.start || syncedGoogleEventIds[ev.id]) return;
+        if (calGoogleDupOfPortal(r.viewingUserId, ev, rangePortalEvents)) return;
         pushEventSpan(ev, '(' + (r.viewingUserName || '') + ') ' + ev.title, 'google', r.viewingUserId, r.viewingUserName || '');
       });
     });
@@ -6482,12 +6484,34 @@
       '<span class="gw-ev-head">' + (timeText ? '<span class="gw-ev-time">' + esc(timeText) + '</span>' : '') + tagHtml + '<span class="gw-ev-g">G</span></span>' +
       '<span class="gw-ev-title">' + esc(title) + '</span></span>';
   }
+  /* 2026-12-17 おでん「B」：同じ人・同じ日・同じ時刻・同じ件名の予定がポータルにもあれば、Googleの方は出さない
+   * （ポータルとGoogleの両方に手で入れた予定が2つ並ばないように。種類が付いて直せるポータルの方を残す）。
+   * 件名は空白と「外出:」のような頭の種類を外して比べ、どちらかがもう一方を含めば同じとみなす（3文字以上の時だけ）。 */
+  function calNormTitle(t) {
+    return String(t || '').replace(/^[^:：]{1,6}[:：]/, '').replace(/[\s　]+/g, '').toLowerCase();
+  }
+  function calGoogleDupOfPortal(ownerId, gev, portalList) {
+    if (!ownerId || !gev || !gev.start) return false;
+    var gDate = String(gev.start).slice(0, 10);
+    var gTime = (!gev.allDay && String(gev.start).length >= 16) ? String(gev.start).slice(11, 16) : '';
+    var gt = calNormTitle(gev.title);
+    if (gt.length < 3) return false;
+    return (portalList || []).some(function (pe) {
+      if (!pe || pe.isRedacted || pe.eventDate !== gDate || !calEventInvolves(pe, ownerId)) return false;
+      var pAll = !!(pe.allDay || !pe.startTime);
+      if (gev.allDay ? !pAll : (pAll || String(pe.startTime).slice(0, 5) !== gTime)) return false;
+      var pt = calNormTitle(pe.title);
+      if (pt.length < 3) return false;
+      return pt === gt || pt.indexOf(gt) !== -1 || gt.indexOf(pt) !== -1;
+    });
+  }
   /* その人のGoogleの予定のうち、key の日にかかる物（ポータルの予定とつながっている物は除く） */
   function calGroupGoogleForDay(userId, key, synced) {
     var list = calGroupGoogleByUser[userId] || [];
     var out = [];
     list.forEach(function (ev) {
       if (!ev || !ev.start || synced[ev.id]) return;
+      if (calGoogleDupOfPortal(userId, ev, portalEventsData)) return;
       var sKey = String(ev.start).slice(0, 10);
       var eKey = ev.end ? String(ev.end).slice(0, 10) : sKey;
       if (ev.allDay) {
