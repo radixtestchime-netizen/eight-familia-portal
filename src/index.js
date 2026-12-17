@@ -4685,6 +4685,69 @@ async function handleApi(pathname, request, env, authedUserId) {
     return json({ error: 'not_found' }, 404);
   }
 
+  /* 2026-12-17 一度だけの付け替え：サイボウズから移した予定（作成者＝辻口）を、
+   * 参加者ごとに「本人が作成者」の予定にする（本人が直せる・消せるように）。
+   * 元の行は最初の参加者の物に付け替え、2人目以降は本人だけの写しを足す（削除はしない）。
+   * 合言葉（MIGRATE_KEY）が無いと動かない。使い終わったら外す。 */
+  if (resource === 'migrate-cybozu-owner' && request.method === 'POST' && !id) {
+    if (!env.MIGRATE_KEY || request.headers.get('X-Migrate-Key') !== env.MIGRATE_KEY) return json({ error: 'forbidden' }, 403);
+    var mgMe = await env.DB.prepare('SELECT name FROM users WHERE id = ?').bind(authedUserId).first();
+    if (!mgMe || mgMe.name !== '辻口 斗碧') return json({ error: 'forbidden' }, 403);
+    var mgDry = new URL(request.url).searchParams.get('dry') === '1';
+    var mgRows = (await env.DB.prepare(
+      "SELECT * FROM portal_events WHERE creatorId = ? AND memo LIKE '%（サイボウズから移した予定）%'"
+    ).bind(authedUserId).all()).results || [];
+    var mgLog = { found: mgRows.length, moved: 0, copied: 0, skippedNoOther: [], perUser: {} };
+    var mgCols = ['id', 'title', 'eventDate', 'startTime', 'endTime', 'allDay', 'location', 'memo', 'isPrivate', 'tag', 'seriesId',
+      'creatorId', 'creatorName', 'participantsJson', 'createdAt', 'updatedAt', 'facilityIdsJson'];
+    var mgInsertSql = 'INSERT INTO portal_events (' + mgCols.join(', ') + ') SELECT ' + mgCols.map(function () { return '?'; }).join(', ') +
+      ' WHERE EXISTS (SELECT 1 FROM portal_events WHERE id = ? AND creatorId = ?)';
+    var mgNow = new Date().toISOString();
+    var mgMap = [];
+    var mgGroups = [];
+    mgRows.forEach(function (row) {
+      var mgGroup = [];
+      var parts0 = [];
+      try { parts0 = JSON.parse(row.participantsJson || '[]') || []; } catch (e) { parts0 = []; }
+      var others = parts0.filter(function (p) { return p && p.id && p.id !== authedUserId; })
+        .filter(function (p, i, arr) { return arr.findIndex(function (q) { return q.id === p.id; }) === i; });
+      if (!others.length) { mgLog.skippedNoOther.push(row.id); return; }
+      var mgFirst = null;
+      others.forEach(function (p, idx) {
+        mgLog.perUser[p.name || p.id] = (mgLog.perUser[p.name || p.id] || 0) + 1;
+        var pj = JSON.stringify([{ id: p.id, name: p.name || '' }]);
+        if (idx === 0) {
+          mgFirst = env.DB.prepare('UPDATE portal_events SET creatorId = ?, creatorName = ?, participantsJson = ?, updatedAt = ? WHERE id = ? AND creatorId = ?')
+            .bind(p.id, p.name || '', pj, mgNow, row.id, authedUserId);
+          mgLog.moved++;
+          mgMap.push({ from: row.id, to: row.id, user: p.id, kind: 'update' });
+        } else {
+          var newId = crypto.randomUUID();
+          /* 元の行がまだ辻口の物のときだけ足す（同時に2回動いても二重にならない） */
+          mgGroup.push(env.DB.prepare(mgInsertSql).bind(newId, row.title, row.eventDate, row.startTime, row.endTime, row.allDay ? 1 : 0,
+            row.location || '', row.memo || '', row.isPrivate ? 1 : 0, row.tag || null, null,
+            p.id, p.name || '', pj, row.createdAt || mgNow, mgNow, null, row.id, authedUserId));
+          mgLog.copied++;
+          mgMap.push({ from: row.id, to: newId, user: p.id, kind: 'insert' });
+        }
+      });
+      /* 写しを先に、元の行の付け替えを最後に（1つの予定の分は必ず同じbatch＝全部通るか全部戻る） */
+      if (mgFirst) mgGroup.push(mgFirst);
+      mgGroups.push(mgGroup);
+    });
+    if (!mgDry) {
+      var mgBatch = [];
+      for (var mgI = 0; mgI < mgGroups.length; mgI++) {
+        if (mgBatch.length && mgBatch.length + mgGroups[mgI].length > 80) { await env.DB.batch(mgBatch); mgBatch = []; }
+        mgBatch = mgBatch.concat(mgGroups[mgI]);
+      }
+      if (mgBatch.length) await env.DB.batch(mgBatch);
+    }
+    mgLog.dry = mgDry;
+    mgLog.map = mgMap;
+    return json(mgLog);
+  }
+
   if (resource === 'portal-events') {
     /* ---- ポータル内の予定（複数人参加OK） ----
      * 表示できるのは、自分が作成者の予定／自分が参加者に指定された予定／
