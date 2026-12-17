@@ -4917,7 +4917,14 @@ async function handleApi(pathname, request, env, authedUserId) {
         if (peUpdConflicts.length) return json({ error: 'facility_conflict', conflicts: peUpdConflicts }, 409);
         peUpdateData.facilityGuardIds = peUpdFacilityIds;
       }
-      var peUpdWritten = await updatePortalEvent(env, id, peUpdateData, peCreatorId); // 作成者は参加者から外さない
+      /* 2026-12-17 「作成者は参加者から外さない」保護は、作成者本人がその予定を
+       * 編集している時だけ働かせる。他の人の予定も編集できる仕様（2026-12-11）に
+       * なって以降、これが常に働いてしまうと、他の人が開いた予定で作成者の
+       * チェックを外して保存しても、作成者が強制的に参加者へ戻されてしまう
+       * バグになっていた（例：辻口が作成した予定を他の人が編集し、辻口の
+       * チェックを外しても外れない）。作成者自身が編集する場合は、これまで通り
+       * 自分を誤って参加者から外せないようにする。 */
+      var peUpdWritten = await updatePortalEvent(env, id, peUpdateData, (authedUserId === peCreatorId) ? peCreatorId : null);
       if (peUpdWritten === null) {
         /* 確かめた直後に別の人が同じ施設を取った */
         var peRaceConflicts = await findFacilityConflicts(env, {
