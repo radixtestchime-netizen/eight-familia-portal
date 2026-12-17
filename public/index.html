@@ -6488,7 +6488,7 @@
    * （ポータルとGoogleの両方に手で入れた予定が2つ並ばないように。種類が付いて直せるポータルの方を残す）。
    * 件名は空白と「外出:」のような頭の種類を外して比べ、どちらかがもう一方を含めば同じとみなす（3文字以上の時だけ）。 */
   function calNormTitle(t) {
-    return String(t || '').replace(/^[^:：]{1,6}[:：]/, '').replace(/[\s　]+/g, '').toLowerCase();
+    return String(t || '').replace(/^[^:：\d\s][^:：]{0,5}[:：]/, '').replace(/[\s　]+/g, '').toLowerCase();
   }
   function calGoogleDupOfPortal(ownerId, gev, portalList) {
     if (!ownerId || !gev || !gev.start) return false;
