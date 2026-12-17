@@ -145,6 +145,16 @@
   /* ---------- 表示設定（背景・アクセントカラー選択） ---------- */
   .theme-modal-backdrop { position: fixed; inset: 0; background: oklch(20% 0.02 260 / 0.45); display: none; align-items: center; justify-content: center; padding: 20px; z-index: 100; }
   .theme-modal-backdrop.is-open { display: flex; }
+  /* 携帯の添付プレビュー：全画面にして、上の「✕ 閉じる」を常に見える位置に置く（12/17 要望） */
+  #file-preview-modal-backdrop.is-full { padding: 0; }
+  #file-preview-modal-backdrop.is-full .theme-modal { width: 100vw !important; max-width: 100vw; height: 100dvh; max-height: 100dvh; border-radius: 0; border: 0; padding: 0; gap: 0; overflow: hidden; }
+  #file-preview-modal-backdrop.is-full .theme-modal-head { position: sticky; top: 0; z-index: 2; background: var(--surface); padding: calc(env(safe-area-inset-top, 0px) + 8px) 12px 8px; border-bottom: 1px solid var(--border); gap: 10px; }
+  #file-preview-modal-backdrop.is-full .theme-modal-head h3 { font-size: 14px; min-width: 0; flex: 1; }
+  #file-preview-modal-backdrop.is-full [data-role="file-preview-close"] { min-height: 44px; min-width: 96px; padding: 0 16px; font-size: 15px; font-weight: 600; border-radius: 999px; background: var(--surface-alt); border: 1px solid var(--border); flex: none; }
+  #file-preview-modal-backdrop.is-full #file-preview-body { flex: 1; min-height: 0; border-radius: 0; -webkit-overflow-scrolling: touch; }
+  #file-preview-modal-backdrop.is-full #file-preview-body iframe { height: 100% !important; }
+  #file-preview-modal-backdrop.is-full #file-preview-body img { max-height: 100% !important; }
+  #file-preview-modal-backdrop.is-full .file-preview-foot { padding: 10px 14px calc(env(safe-area-inset-bottom, 0px) + 10px); border-top: 1px solid var(--border); background: var(--surface); }
   .theme-modal { width: 380px; max-width: 100%; max-height: 86vh; overflow-y: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 26px; box-shadow: 0 16px 40px var(--shadow); display: flex; flex-direction: column; gap: 22px; }
   .theme-modal-head { display: flex; align-items: center; justify-content: space-between; }
   .theme-modal-head h3 { margin: 0; font-size: 15px; font-weight: 700; color: var(--text); }
@@ -4039,7 +4049,7 @@
   </div>
 </div>
 
-<!-- ワークフロー添付ファイルの「プレビュー」用モーダル（現在は未使用）。
+<!-- ワークフロー添付ファイルの「プレビュー」用モーダル（2026-12-17〜 携帯だけで使用。パソコンは別タブ）。
      以前は別タブ（target="_blank"）で開いていたが、スマホ・PCブラウザとも
      「閉じる操作がわかりにくい（戻るボタンしかない）」という声があったため、
      一時このアプリ内モーダルで完結させていた。2026-12-15、PDFをもっと大きく
@@ -4051,10 +4061,10 @@
   <div class="theme-modal" data-action="stop" style="width:min(92vw, 820px);">
     <div class="theme-modal-head">
       <h3 id="file-preview-title" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">プレビュー</h3>
-      <button class="icon-btn" type="button" data-action="close-file-preview">✕ 閉じる</button>
+      <button class="icon-btn" type="button" data-action="close-file-preview" data-role="file-preview-close" aria-label="プレビューを閉じる">✕ 閉じる</button>
     </div>
     <div id="file-preview-body" style="display:flex; align-items:center; justify-content:center; min-height:200px; background:var(--surface-alt); border-radius:10px; overflow:auto;"></div>
-    <div style="display:flex; justify-content:flex-end; gap:16px;">
+    <div class="file-preview-foot" style="display:flex; justify-content:flex-end; gap:16px;">
       <a id="file-preview-newtab" href="#" target="_blank" rel="noopener" style="text-decoration:underline; font-size:12.5px;">新しいタブで大きく開く</a>
       <a id="file-preview-download" href="#" download style="text-decoration:underline; font-size:12.5px;">ダウンロード</a>
     </div>
@@ -9800,7 +9810,7 @@
           if (f && typeof f === 'object' && f.id) {
             var fUrl = '/files/wfreq/' + encodeURIComponent(f.id);
             var previewLink = canPreviewFileInline(f)
-              ? '<a href="' + fUrl + '" target="_blank" rel="noopener" style="text-decoration:underline; font-size:11.5px;">プレビュー</a>'
+              ? '<a href="' + fUrl + '" target="_blank" rel="noopener" class="wf-file-preview-link" data-name="' + esc(f.name || 'ファイル') + '" data-ctype="' + esc(f.contentType || '') + '" style="text-decoration:underline; font-size:11.5px;">プレビュー</a>'
               : '<span style="color:var(--text-faint); font-size:11px;">（この形式はプレビュー非対応）</span>';
             return '<div class="approver-chip"><span>' + esc(f.name || 'ファイル') + '</span>' +
               '<span style="display:flex; gap:12px; align-items:center; flex:none;">' +
@@ -9971,7 +9981,7 @@
       if (f && typeof f === 'object' && f.id) {
         var fUrl = '/files/wfreq/' + encodeURIComponent(f.id);
         var previewLink = canPreviewFileInline(f)
-          ? '<a href="' + fUrl + '" target="_blank" rel="noopener" style="text-decoration:underline; font-size:11.5px;">プレビュー</a>'
+          ? '<a href="' + fUrl + '" target="_blank" rel="noopener" class="wf-file-preview-link" data-name="' + esc(f.name || 'ファイル') + '" data-ctype="' + esc(f.contentType || '') + '" style="text-decoration:underline; font-size:11.5px;">プレビュー</a>'
           : '<span style="color:var(--text-faint); font-size:11px;">（プレビュー非対応）</span>';
         return '<div class="approver-chip"><span>' + esc(f.name || 'ファイル') + '</span>' +
           '<span style="display:flex; gap:10px; align-items:center; flex:none;">' +
@@ -15666,12 +15676,42 @@
         : '<img src="' + esc(url) + '" alt="' + esc(name || 'プレビュー') + '" style="max-width:100%; max-height:72vh; object-fit:contain;">';
     }
     var backdrop = document.getElementById('file-preview-modal-backdrop');
-    if (backdrop) backdrop.classList.add('is-open');
+    if (backdrop) {
+      backdrop.classList.toggle('is-full', isMobilePreview());
+      backdrop.classList.add('is-open');
+    }
+    /* 携帯の戻るボタン（Androidの戻る・iPhoneのスワイプ）でも閉じられるよう、履歴を1つ積む */
+    if (!filePreviewHistoryPushed) {
+      try { history.pushState({ filePreview: true }, ''); filePreviewHistoryPushed = true; } catch (err) {}
+    }
   }
 
-  function closeFilePreview() {
+  var filePreviewHistoryPushed = false;
+  function isMobilePreview() {
+    return window.matchMedia('(max-width: 768px), (pointer: coarse)').matches;
+  }
+  window.addEventListener('popstate', function () {
+    if (!filePreviewHistoryPushed) return;
+    filePreviewHistoryPushed = false;
+    closeFilePreview(true);
+  });
+  /* ワークフローの添付「プレビュー」：パソコンは今まで通り別タブで大きく開く（12/15 要望）。
+   * 携帯は別タブだと閉じる手段が無いので、アプリ内の全画面で開き「✕ 閉じる」を出す（12/17 要望）。 */
+  document.addEventListener('click', function (e) {
+    var a = e.target.closest && e.target.closest('a.wf-file-preview-link');
+    if (!a || !isMobilePreview()) return;
+    e.preventDefault();
+    openFilePreview(a.getAttribute('href'), a.dataset.name || '', a.dataset.ctype || '');
+  });
+
+  function closeFilePreview(fromPopstate) {
     var backdrop = document.getElementById('file-preview-modal-backdrop');
-    if (backdrop) backdrop.classList.remove('is-open');
+    if (!backdrop || !backdrop.classList.contains('is-open')) return;
+    backdrop.classList.remove('is-open');
+    if (!fromPopstate && filePreviewHistoryPushed) {
+      filePreviewHistoryPushed = false;
+      try { history.back(); } catch (err) {}
+    }
     /* PDFのiframeを読み込んだままにしておくと、閉じた後も裏で表示・通信し続ける
      * ことがあるため、閉じたタイミングで中身を破棄する。 */
     var body = document.getElementById('file-preview-body');
