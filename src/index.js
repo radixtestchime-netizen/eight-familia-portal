@@ -1100,6 +1100,22 @@ function parseBulletinRow(r) {
  * 本番のD1へこちらから表や列を足せないため、初めて使う時にWorker自身が足す
  * （migration_052 と同じ中身。既にあれば何もしない。ensureStepLogColumn と同じ考え方）。 */
 var facilitySchemaReady = false;
+/* 2026-12-17 予定の表を探す時に丸ごと読まないための索引（作成者・Googleの予定番号・繰り返し）。
+ * eventDate の索引は migration_014 にある。IF NOT EXISTS なので2回目からは何もしない。 */
+var portalEventIndexesReady = false;
+async function ensurePortalEventIndexes(env) {
+  if (portalEventIndexesReady) return;
+  try {
+    await env.DB.batch([
+      env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_portal_events_date ON portal_events(eventDate)'),
+      env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_portal_events_creator_date ON portal_events(creatorId, eventDate)'),
+      env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_portal_events_google ON portal_events(googleEventId)'),
+      env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_portal_events_series ON portal_events(seriesId)')
+    ]);
+    portalEventIndexesReady = true;
+  } catch (e) { /* 索引が作れなくても動きは変わらない（遅いだけ） */ }
+}
+
 var googleEventTagSchemaReady = false;
 async function ensureGoogleEventTagSchema(env) {
   if (googleEventTagSchemaReady) return;
@@ -4417,6 +4433,7 @@ async function handleApi(pathname, request, env, authedUserId) {
   }
 
   if (resource === 'calendar') {
+    await ensurePortalEventIndexes(env);
     if (request.method === 'GET' && !id) {
       var calUrl = new URL(request.url);
       /* viewUserId: 他の同僚（Googleカレンダー連携済みの人のみ）の予定を見る場合に指定。
@@ -4686,6 +4703,7 @@ async function handleApi(pathname, request, env, authedUserId) {
     /* 施設（会議室など）の一覧。見るのはログインしている全員、
      * 追加・名前の変更・並べ替え・削除は管理者だけ。 */
     await ensureFacilitySchema(env);
+    await ensurePortalEventIndexes(env);
     if (request.method === 'GET' && !id) {
       return json(await listFacilities(env));
     }
@@ -4744,6 +4762,7 @@ async function handleApi(pathname, request, env, authedUserId) {
      * 実際のGoogleカレンダーにも反映し、参加者にはGoogle側からカレンダー
      * 招待メールが送られる（googleEventId列で紐づくGoogle側イベントを追跡）。 */
     await ensureFacilitySchema(env);
+    await ensurePortalEventIndexes(env);
     if (request.method === 'GET' && !id) {
       var peUrl = new URL(request.url);
       var peFrom = peUrl.searchParams.get('from'); // YYYY-MM-DD
@@ -4761,7 +4780,15 @@ async function handleApi(pathname, request, env, authedUserId) {
       var peMembers = (peUrl.searchParams.get('members') || '').split(',').map(function (s) { return s.trim(); })
         .filter(Boolean).slice(0, 100);
       var peWithFacilities = peUrl.searchParams.get('facilities') === '1';
-      var peListResult = await env.DB.prepare('SELECT * FROM portal_events ORDER BY eventDate, startTime').all();
+      /* 2026-12-17 読む量を減らす：期間（from/to）があれば、その期間の行だけを読む（eventDate の索引を使う）。
+       * 以前は毎回表を丸ごと読み、Cloudflare D1 の無料枠（1日の読み込み行数）を使い切ってポータルが止まった。 */
+      var peDateRe = /^\d{4}-\d{2}-\d{2}$/;
+      var peWhere = [];
+      var peBinds = [];
+      if (peFrom && peDateRe.test(peFrom)) { peWhere.push('eventDate >= ?'); peBinds.push(peFrom); }
+      if (peTo && peDateRe.test(peTo)) { peWhere.push('eventDate <= ?'); peBinds.push(peTo); }
+      var peListStmt = env.DB.prepare('SELECT * FROM portal_events' + (peWhere.length ? ' WHERE ' + peWhere.join(' AND ') : '') + ' ORDER BY eventDate, startTime');
+      var peListResult = await (peBinds.length ? peListStmt.bind.apply(peListStmt, peBinds) : peListStmt).all();
       var peRows = (peListResult.results || []).map(parsePortalEventRow).map(function (ev) {
         var isOwnerOrInvited = ev.creatorId === authedUserId || ev.participants.some(function (p) { return p.id === authedUserId; });
         if (isOwnerOrInvited) { ev.isRedacted = false; return ev; }

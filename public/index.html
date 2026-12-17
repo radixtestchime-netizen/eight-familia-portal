@@ -5135,15 +5135,33 @@
   });
 
   function loadPortalEvents() {
-    return fetch('/api/portal-events').then(function (r) {
+    /* 表示中の期間だけ読む（前後1日の余裕つき）。丸ごと読むとデータベースの読み込みが膨らむ */
+    var lpDays = calCurrentDays();
+    var lpQs = '';
+    if (lpDays && lpDays.length) {
+      var lpA = lpDays[0], lpB = lpDays[lpDays.length - 1];
+      lpQs = '?from=' + calYmd(new Date(lpA.getFullYear(), lpA.getMonth(), lpA.getDate() - 1)) +
+        '&to=' + calYmd(new Date(lpB.getFullYear(), lpB.getMonth(), lpB.getDate() + 1));
+    }
+    return fetch('/api/portal-events' + lpQs).then(function (r) {
       if (!r.ok) throw new Error('fetch_failed');
       return r.json();
     }).then(function (rows) {
       /* 遅れて返った月・週の分で、先に切り替えたグループ週表示の予定を上書きしない */
       if (calViewMode === 'group') return;
+      /* 前の期間の返事が後から来ても、今の表示期間と違えば使わない（素早く月・週を送った時） */
+      if (lpQs !== calCurrentPortalRangeQs()) return;
       portalEventsData = dedupeCybozuMovedEvents(rows || []);
-    }).catch(function () { if (calViewMode !== 'group') portalEventsData = []; });
+    }).catch(function () { if (calViewMode !== 'group' && lpQs === calCurrentPortalRangeQs()) portalEventsData = []; });
   }
+  function calCurrentPortalRangeQs() {
+    var d = calCurrentDays();
+    if (!d || !d.length) return '';
+    var a = d[0], b = d[d.length - 1];
+    return '?from=' + calYmd(new Date(a.getFullYear(), a.getMonth(), a.getDate() - 1)) +
+      '&to=' + calYmd(new Date(b.getFullYear(), b.getMonth(), b.getDate() + 1));
+  }
+  var calLoadSeq = 0;
 
   /* 2026-12-17 サイボウズから移した予定は、参加者ごとに本人の予定へ分けた
    * （本人が直せる・消せるように）。同僚のカレンダーを重ねて見ていると、
@@ -5173,6 +5191,7 @@
     /* グループ週表示は、ポータルの予定（選んだ人たち・施設）だけで表を作る */
     if (calViewMode === 'group') return loadCalendarGroup();
     var range = calCurrentRangeIso();
+    var mySeq = ++calLoadSeq; // 後から頼んだ方だけ描く
     /* 連携が外れた同僚は自動的に対象から外す（設定自体は保持する） */
     var watchIds = getCalWatchIds().filter(function (id) {
       var u = findUser(id);
@@ -5195,6 +5214,7 @@
      * 一時的にまだ表示されてしまうことがあるため）。 */
     return Promise.all(fetches).then(function (calResults) {
       return loadPortalEvents().then(function () {
+        if (mySeq !== calLoadSeq || calViewMode === 'group') return;
         /* 同僚がGoogle側で非公開にした予定は、ポータルの予定でも「予定あり」に伏せる
          * （サーバー側で非公開にそろえるのが失敗した時の備え）。 */
         (calResults || []).forEach(function (cr) {
@@ -16436,7 +16456,12 @@
   function loadNow() {
     var ids = users.map(function (u) { return u.id; });
     if (!ids.length) return;
-    fetch('/api/portal-events?members=' + encodeURIComponent(ids.join(','))).then(function (r) {
+    /* 名簿の「今の予定」は昨日〜明日だけ読めば足りる（日をまたぐ予定のため昨日から） */
+    var lnNow = new Date();
+    var lnYmd = function (d) { return d.getFullYear() + '-' + (d.getMonth() < 9 ? '0' : '') + (d.getMonth() + 1) + '-' + (d.getDate() < 10 ? '0' : '') + d.getDate(); };
+    var lnFrom = lnYmd(new Date(lnNow.getFullYear(), lnNow.getMonth(), lnNow.getDate() - 1));
+    var lnTo = lnYmd(new Date(lnNow.getFullYear(), lnNow.getMonth(), lnNow.getDate() + 1));
+    fetch('/api/portal-events?members=' + encodeURIComponent(ids.join(',')) + '&from=' + lnFrom + '&to=' + lnTo).then(function (r) {
       if (!r.ok) throw new Error('x');
       return r.json();
     }).then(function (list) {
