@@ -4685,6 +4685,31 @@ async function handleApi(pathname, request, env, authedUserId) {
     return json({ error: 'not_found' }, 404);
   }
 
+  /* 2026-12-17 一度だけ：嶋田さんの「サイボウズから移した予定」を消す（おでんの指示・110件）。
+   * 渡したidのうち、作成者が指定の人でGoogle未連携の行だけ消す。合言葉（MIGRATE_KEY）と辻口のログインが無いと動かない。使い終わったら外す。 */
+  if (resource === 'delete-migrated-events' && request.method === 'POST' && !id) {
+    if (!env.MIGRATE_KEY || request.headers.get('X-Migrate-Key') !== env.MIGRATE_KEY) return json({ error: 'forbidden' }, 403);
+    var dmMe = await env.DB.prepare('SELECT name FROM users WHERE id = ?').bind(authedUserId).first();
+    if (!dmMe || dmMe.name !== '辻口 斗碧') return json({ error: 'forbidden' }, 403);
+    var dmBody = {};
+    try { dmBody = await request.json(); } catch (e) { return json({ error: 'invalid_request' }, 400); }
+    var dmIds = Array.isArray(dmBody.ids) ? dmBody.ids.filter(function (x) { return typeof x === 'string' && x; }) : [];
+    if (!dmBody.creatorId || !dmIds.length || dmIds.length > 200) return json({ error: 'invalid_request' }, 400);
+    var dmDry = new URL(request.url).searchParams.get('dry') === '1';
+    var dmStmts = dmIds.map(function (x) {
+      return env.DB.prepare(dmDry
+        ? "SELECT id FROM portal_events WHERE id = ? AND creatorId = ? AND (googleEventId IS NULL OR googleEventId = '')"
+        : "DELETE FROM portal_events WHERE id = ? AND creatorId = ? AND (googleEventId IS NULL OR googleEventId = '') RETURNING id")
+        .bind(x, dmBody.creatorId);
+    });
+    var dmDone = [];
+    for (var dmI = 0; dmI < dmStmts.length; dmI += 50) {
+      var dmRes = await env.DB.batch(dmStmts.slice(dmI, dmI + 50));
+      dmRes.forEach(function (r) { (r.results || []).forEach(function (row) { dmDone.push(row.id); }); });
+    }
+    return json({ dry: dmDry, asked: dmIds.length, matched: dmDone.length, ids: dmDone });
+  }
+
   if (resource === 'portal-events') {
     /* ---- ポータル内の予定（複数人参加OK） ----
      * 表示できるのは、自分が作成者の予定／自分が参加者に指定された予定／
